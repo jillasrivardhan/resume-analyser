@@ -139,7 +139,7 @@ The current frontend `lint` script runs `next lint`, but the repository does not
 
 The Compose configuration defines PostgreSQL, Redis, the backend, a background worker, and the frontend. It requires Docker Compose and a root `.env` file because the backend and worker use `env_file`.
 
-The current `frontend/Dockerfile` copies `/app/public`, but this repository does not contain a `frontend/public` directory. Consequently, the frontend image build will fail unless that directory is added or the corresponding `COPY --from=builder /app/public ./public` instruction is removed. The local development steps above avoid this issue and are the recommended way to run the project as currently checked in.
+The frontend image no longer requires a `/public` directory. PostgreSQL, Redis, backend, worker, and frontend container health/restart behavior is configured in `docker-compose.yml`.
 
 ## Data and troubleshooting
 

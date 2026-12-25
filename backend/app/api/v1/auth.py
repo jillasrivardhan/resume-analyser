@@ -1,7 +1,7 @@
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,11 +9,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.security import create_access_token, encrypt_secret
+from app.core.security import (
+    create_access_token,
+    create_oauth_state,
+    decode_oauth_state,
+    encrypt_secret,
+)
 from app.models.database import User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
+
+
+def set_session_cookie(response, token: str) -> None:
+    response.set_cookie(
+        key=settings.SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=settings.SESSION_COOKIE_SECURE or settings.APP_ENV.lower() == "production",
+        samesite=settings.SESSION_COOKIE_SAMESITE,
+        max_age=settings.JWT_EXPIRE_MINUTES * 60,
+        path="/",
+    )
 
 
 @router.post("/guest")
@@ -24,7 +41,12 @@ async def create_guest_session(db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(user)
     token = create_access_token(user.id)
-    return {"access_token": token, "user_id": user.id, "github_connected": False}
+    from fastapi.responses import JSONResponse
+    response = JSONResponse(
+        {"access_token": token, "user_id": user.id, "github_connected": False}
+    )
+    set_session_cookie(response, token)
+    return response
 
 
 @router.get("/github/login")
@@ -34,18 +56,41 @@ async def github_oauth_login():
             status_code=400,
             detail="GitHub OAuth is not configured on the server. Use public GitHub username mode instead.",
         )
+    state = create_oauth_state()
     params = urlencode(
         {
             "client_id": settings.GITHUB_CLIENT_ID,
             "redirect_uri": settings.GITHUB_REDIRECT_URI,
             "scope": "read:user repo",
+            "state": state,
         }
     )
-    return {"authorize_url": f"https://github.com/login/oauth/authorize?{params}"}
+    from fastapi.responses import JSONResponse
+    response = JSONResponse(
+        {"authorize_url": f"https://github.com/login/oauth/authorize?{params}"}
+    )
+    response.set_cookie(
+        key="github_oauth_state",
+        value=state,
+        httponly=True,
+        secure=settings.SESSION_COOKIE_SECURE or settings.APP_ENV.lower() == "production",
+        samesite=settings.SESSION_COOKIE_SAMESITE,
+        max_age=600,
+        path="/api/v1/auth/github/callback",
+    )
+    return response
 
 
 @router.get("/github/callback")
-async def github_oauth_callback(code: str, db: AsyncSession = Depends(get_db)):
+async def github_oauth_callback(
+    code: str,
+    state: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    stored_state = request.cookies.get("github_oauth_state")
+    if not stored_state or state != stored_state or not decode_oauth_state(state):
+        raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
     if not settings.GITHUB_CLIENT_ID or not settings.GITHUB_CLIENT_SECRET:
         raise HTTPException(status_code=400, detail="GitHub OAuth credentials not configured.")
 
@@ -89,7 +134,13 @@ async def github_oauth_callback(code: str, db: AsyncSession = Depends(get_db)):
     await db.refresh(user)
 
     jwt_token = create_access_token(user.id, {"github_username": gh_username})
-    return RedirectResponse(url=f"{settings.FRONTEND_URL}/?token={jwt_token}&github={gh_username}")
+    response = RedirectResponse(url=f"{settings.FRONTEND_URL}/?github_connected=true")
+    set_session_cookie(response, jwt_token)
+    response.delete_cookie(
+        key="github_oauth_state",
+        path="/api/v1/auth/github/callback",
+    )
+    return response
 
 
 @router.get("/me")

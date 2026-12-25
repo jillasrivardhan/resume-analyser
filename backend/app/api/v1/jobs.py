@@ -8,14 +8,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_current_user
 from app.core.db import AsyncSessionLocal, get_db
-from app.models.database import Resume, TailorJob, User
+from app.models.database import EvidenceRecord, Resume, ResumeVersion, StructuredJobProfile, TailorJob, User
 from app.schemas.resume import AnalyzeRequest, GitHubRepoMatch, ResumeSchema, TailorRequest
+from app.services.job_profile import extract_job_profile
 from app.services.ats_scorer import score_resume_against_jd
 from app.services.exporter import export_resume_docx, export_resume_pdf
 from app.services.github_service import GitHubServiceError, validate_github_user
 from app.workers.tasks import enqueue_job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+
+
+@router.post("/profiles/analyze")
+async def analyze_job_profile(
+    body: AnalyzeRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await extract_job_profile(body.job_description, body.target_role)
+    job_profile = StructuredJobProfile(
+        user_id=user.id,
+        job_title=profile.job_title,
+        profile_json=profile.model_dump(),
+    )
+    db.add(job_profile)
+    await db.commit()
+    await db.refresh(job_profile)
+    return {"profile_id": job_profile.id, "profile": profile.model_dump()}
 
 
 @router.get("")
@@ -61,15 +80,19 @@ async def start_analysis_job(
     if not resume or resume.user_id != user.id:
         raise HTTPException(status_code=404, detail="Resume not found.")
 
-    gh_user = body.github_username.strip().lstrip("@")
-    if gh_user:
-        try:
-            info = await validate_github_user(gh_user)
-            gh_user = info.get("username", gh_user)
-        except GitHubServiceError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if not user.github_username:
-            user.github_username = gh_user
+    gh_user = body.github_username.strip().lstrip("@") or (user.github_username or "").strip().lstrip("@")
+    if not gh_user:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid GitHub profile name before starting the analysis.",
+        )
+    try:
+        info = await validate_github_user(gh_user)
+        gh_user = info.get("username", gh_user)
+    except GitHubServiceError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not user.github_username:
+        user.github_username = gh_user
 
     job = TailorJob(
         user_id=user.id,
@@ -82,6 +105,27 @@ async def start_analysis_job(
     db.add(job)
     await db.commit()
     await db.refresh(job)
+    profile = await extract_job_profile(body.job_description, body.target_role)
+    db.add(
+        StructuredJobProfile(
+            user_id=user.id,
+            tailor_job_id=job.id,
+            job_title=profile.job_title,
+            profile_json=profile.model_dump(),
+        )
+    )
+    db.add(
+        ResumeVersion(
+            user_id=user.id,
+            resume_id=resume.id,
+            tailor_job_id=job.id,
+            name="Original Resume",
+            kind="original",
+            resume_json=resume.parsed_json,
+            ats_score=None,
+        )
+    )
+    await db.commit()
 
     await enqueue_job("execute_analysis_job", job.id, gh_user)
     return {"job_id": job.id, "status": job.status}
@@ -136,6 +180,46 @@ async def get_job_status(
     }
 
 
+@router.get("/{job_id}/evidence")
+async def get_job_evidence(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(TailorJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    rows = (
+        await db.scalars(
+            select(EvidenceRecord)
+            .where(EvidenceRecord.user_id == user.id, EvidenceRecord.tailor_job_id == job_id)
+            .order_by(desc(EvidenceRecord.created_at))
+        )
+    ).all()
+    profile = await db.scalar(
+        select(StructuredJobProfile).where(
+            StructuredJobProfile.user_id == user.id,
+            StructuredJobProfile.tailor_job_id == job_id,
+        )
+    )
+    return {
+        "job_profile": profile.profile_json if profile else None,
+        "evidence": [
+            {
+                "evidence_id": row.id,
+                "category": row.category,
+                "claim_type": row.claim_type,
+                "claim_text": row.claim_text,
+                "source_type": row.source_type,
+                "source_id": row.source_id,
+                "confidence": row.confidence,
+                "metadata": row.metadata_json,
+            }
+            for row in rows
+        ],
+    }
+
+
 @router.get("/{job_id}/stream")
 async def stream_job_status(
     job_id: str,
@@ -167,6 +251,107 @@ async def stream_job_status(
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+@router.get("/{job_id}/versions")
+async def list_resume_versions(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(TailorJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    rows = (
+        await db.scalars(
+            select(ResumeVersion)
+            .where(ResumeVersion.user_id == user.id, ResumeVersion.tailor_job_id == job_id)
+            .order_by(desc(ResumeVersion.created_at))
+        )
+    ).all()
+    return {
+        "versions": [
+            {
+                "version_id": row.id,
+                "name": row.name,
+                "kind": row.kind,
+                "ats_score": row.ats_score,
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.get("/{job_id}/versions/compare")
+async def compare_resume_versions(
+    job_id: str,
+    left: str = Query(..., min_length=1),
+    right: str = Query(..., min_length=1),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(TailorJob, job_id)
+    if not job or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    left_row = await db.get(ResumeVersion, left)
+    right_row = await db.get(ResumeVersion, right)
+    if (
+        not left_row or not right_row
+        or left_row.user_id != user.id or right_row.user_id != user.id
+        or left_row.tailor_job_id != job_id or right_row.tailor_job_id != job_id
+    ):
+        raise HTTPException(status_code=404, detail="Resume version not found.")
+    left_skills = set(left_row.resume_json.get("skills", []))
+    right_skills = set(right_row.resume_json.get("skills", []))
+    left_projects = {p.get("name", "") for p in left_row.resume_json.get("projects", [])}
+    right_projects = {p.get("name", "") for p in right_row.resume_json.get("projects", [])}
+    return {
+        "left": {"version_id": left_row.id, "name": left_row.name, "ats_score": left_row.ats_score},
+        "right": {"version_id": right_row.id, "name": right_row.name, "ats_score": right_row.ats_score},
+        "skills": {
+            "added": sorted(right_skills - left_skills),
+            "removed": sorted(left_skills - right_skills),
+        },
+        "projects": {
+            "added": sorted(right_projects - left_projects),
+            "removed": sorted(left_projects - right_projects),
+        },
+        "left_grounding": left_row.grounding_json,
+        "right_grounding": right_row.grounding_json,
+    }
+
+
+@router.post("/{job_id}/versions/{version_id}/restore")
+async def restore_resume_version(
+    job_id: str,
+    version_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    job = await db.get(TailorJob, job_id)
+    version = await db.get(ResumeVersion, version_id)
+    if not job or job.user_id != user.id or not version or version.user_id != user.id or version.tailor_job_id != job_id:
+        raise HTTPException(status_code=404, detail="Resume version not found.")
+    job.tailored_resume_json = dict(version.resume_json)
+    job.after_ats_analysis_json = {
+        **(job.after_ats_analysis_json or {}),
+        "overall_score": version.ats_score or (job.after_ats_analysis_json or {}).get("overall_score", 0),
+    }
+    db.add(
+        ResumeVersion(
+            user_id=user.id,
+            resume_id=job.resume_id,
+            tailor_job_id=job.id,
+            name=f"Restored: {version.name}",
+            kind="restored",
+            resume_json=dict(version.resume_json),
+            ats_score=version.ats_score,
+            grounding_json=version.grounding_json,
+        )
+    )
+    await db.commit()
+    return {"status": "restored", "tailored_resume": job.tailored_resume_json}
+
+
 @router.put("/{job_id}/tailored")
 async def update_tailored_resume(
     job_id: str,
@@ -188,6 +373,18 @@ async def update_tailored_resume(
 
     job.tailored_resume_json = updated.model_dump()
     job.after_ats_analysis_json = after_ats.model_dump()
+    db.add(
+        ResumeVersion(
+            user_id=user.id,
+            resume_id=job.resume_id,
+            tailor_job_id=job.id,
+            name="User Edited Version",
+            kind="edited",
+            resume_json=updated.model_dump(),
+            ats_score=after_ats.overall_score,
+            grounding_json=job.grounding_report_json,
+        )
+    )
     await db.commit()
     return {
         "status": "saved",

@@ -2,9 +2,9 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: resumeforge
-      POSTGRES_PASSWORD: resumeforge_dev
-      POSTGRES_DB: resumeforge
+      POSTGRES_USER: ${POSTGRES_USER:-resumeforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-resumeforge_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-resumeforge}
     ports:
       - "5432:5432"
     volumes:
@@ -34,11 +34,12 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://resumeforge:resumeforge_dev@postgres:5432/resumeforge
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-resumeforge}:${POSTGRES_PASSWORD:-resumeforge_dev}@postgres:5432/${POSTGRES_DB:-resumeforge}
       REDIS_URL: redis://redis:6379/0
       LOCAL_DEV_MODE: "false"
     ports:
       - "8000:8000"
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
@@ -53,9 +54,10 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://resumeforge:resumeforge_dev@postgres:5432/resumeforge
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-resumeforge}:${POSTGRES_PASSWORD:-resumeforge_dev}@postgres:5432/${POSTGRES_DB:-resumeforge}
       REDIS_URL: redis://redis:6379/0
       LOCAL_DEV_MODE: "false"
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
@@ -70,6 +72,7 @@ services:
       NEXT_PUBLIC_API_URL: http://localhost:8000
     ports:
       - "3000:3000"
+    restart: unless-stopped
     depends_on:
       - backend
 

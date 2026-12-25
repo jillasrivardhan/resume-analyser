@@ -63,6 +63,35 @@ def test_extract_text_validation():
     with pytest.raises(ResumeParseError):
         extract_text_from_bytes("empty.txt", b"   ")
     assert extract_text_from_bytes("ok.txt", b"Alex Rivera\nPython Developer") == "Alex Rivera\nPython Developer"
+    with pytest.raises(ResumeParseError):
+        extract_text_from_bytes("fake.pdf", b"not-a-real-pdf")
+    with pytest.raises(ResumeParseError):
+        extract_text_from_bytes("fake.docx", b"not-a-real-docx")
+
+
+def test_field_confidence_and_ats_methodology():
+    resume = _sample_resume()
+    parsed = asyncio.run(resume_parser.parse_resume_text(
+        "Alex Rivera\nalex@example.com\nSkills: Python, FastAPI"
+    ))
+    assert parsed.field_confidence
+    analysis = asyncio.run(
+        ats_scorer.score_resume_against_jd(
+            resume,
+            "Backend engineer with Python, FastAPI, Docker, and Kubernetes.",
+        )
+    )
+    assert analysis.methodology_version.startswith("ats-explainable")
+    assert 0 <= analysis.required_skill_match_percent <= 100
+    assert 0 <= analysis.preferred_skill_match_percent <= 100
+    assert analysis.breakdown.required_skill_match_score is not None
+
+
+def test_oauth_callback_rejects_missing_state():
+    asyncio.run(init_db())
+    with TestClient(app) as client:
+        response = client.get("/api/v1/auth/github/callback?code=test")
+        assert response.status_code in {400, 422}
 
 
 @pytest.mark.asyncio
@@ -337,7 +366,82 @@ def test_create_resume_with_sai_structure_and_export():
         assert invalid_resp.status_code == 422
 
 
-def test_end_to_end_api_flow():
+def test_analysis_requires_github_profile():
+    asyncio.run(init_db())
+    with TestClient(app) as client:
+        auth_resp = client.post("/api/v1/auth/guest")
+        headers = {"Authorization": f"Bearer {auth_resp.json()['access_token']}"}
+        upload_resp = client.post(
+            "/api/v1/resumes/upload",
+            headers=headers,
+            data={"title": "Test Resume", "raw_text": "Alex Rivera\nPython, FastAPI"},
+        )
+        resume_id = upload_resp.json()["resume_id"]
+        missing_profile = client.post(
+            "/api/v1/jobs/analyze",
+            headers=headers,
+            json={
+                "resume_id": resume_id,
+                "target_role": "Backend Engineer",
+                "job_description": "Seeking a Backend Engineer skilled in Python and FastAPI.",
+                "github_username": "",
+            },
+        )
+        assert missing_profile.status_code == 400
+        assert "GitHub profile name" in missing_profile.json()["detail"]
+
+
+def test_resume_analysis_rejects_a_different_guest_session():
+    asyncio.run(init_db())
+    with TestClient(app) as client:
+        owner = client.post("/api/v1/auth/guest").json()
+        other_user = client.post("/api/v1/auth/guest").json()
+        owner_headers = {"Authorization": f"Bearer {owner['access_token']}"}
+        other_headers = {"Authorization": f"Bearer {other_user['access_token']}"}
+
+        upload = client.post(
+            "/api/v1/resumes/upload",
+            headers=owner_headers,
+            data={"title": "Session ownership test", "raw_text": "Backend engineer with Python and FastAPI experience."},
+        )
+        assert upload.status_code == 200
+
+        mismatched_session = client.post(
+            "/api/v1/jobs/analyze",
+            headers=other_headers,
+            json={
+                "resume_id": upload.json()["resume_id"],
+                "target_role": "Backend Engineer",
+                "job_description": "Build backend services using Python, FastAPI, and PostgreSQL.",
+                "github_username": "octocat",
+            },
+        )
+        assert mismatched_session.status_code == 404
+        assert mismatched_session.json()["detail"] == "Resume not found."
+
+        owner_session = client.post(
+            "/api/v1/jobs/analyze",
+            headers=owner_headers,
+            json={
+                "resume_id": upload.json()["resume_id"],
+                "target_role": "Backend Engineer",
+                "job_description": "Build backend services using Python, FastAPI, and PostgreSQL.",
+                "github_username": "",
+            },
+        )
+        assert owner_session.status_code == 400
+        assert "GitHub profile name" in owner_session.json()["detail"]
+
+
+def test_end_to_end_api_flow(monkeypatch):
+    async def valid_github_user(username):
+        return {"exists": True, "username": username, "public_repos": 3}
+
+    async def fail_tailor_generation(**_kwargs):
+        raise GeminiGenerationError("AI generation disabled for deterministic end-to-end test.")
+
+    monkeypatch.setattr("app.api.v1.jobs.validate_github_user", valid_github_user)
+    monkeypatch.setattr(tailor_engine, "generate_structured", fail_tailor_generation)
     asyncio.run(init_db())
     with TestClient(app) as client:
         h = client.get("/health")
@@ -372,6 +476,7 @@ def test_end_to_end_api_flow():
                 "resume_id": resume_id,
                 "target_role": "Backend Engineer",
                 "job_description": "Seeking a Backend Engineer skilled in Python, FastAPI, PostgreSQL, Docker, and Kubernetes.",
+                "github_username": "alexrivera",
             },
         )
         assert analyze_resp.status_code == 200
@@ -391,6 +496,74 @@ def test_end_to_end_api_flow():
 
         assert job_data["status"] == "analyzed"
         assert job_data["ats_analysis"]["overall_score"] > 0
+
+        profile_resp = client.post(
+            "/api/v1/jobs/profiles/analyze",
+            headers=headers,
+            json={
+                "resume_id": resume_id,
+                "target_role": "Backend Engineer",
+                "job_description": "Seeking a Backend Engineer skilled in Python, FastAPI, PostgreSQL, Docker, and Kubernetes.",
+            },
+        )
+        assert profile_resp.status_code == 200
+        assert "required_skills" in profile_resp.json()["profile"]
+
+        evidence_resp = client.get(f"/api/v1/jobs/{job_id}/evidence", headers=headers)
+        assert evidence_resp.status_code == 200
+        assert "evidence" in evidence_resp.json()
+
+        gaps_resp = client.get(f"/api/v1/career/{job_id}/gaps", headers=headers)
+        assert gaps_resp.status_code == 200
+        assert "strong_evidence" in gaps_resp.json()
+
+        recommendations_resp = client.get(f"/api/v1/career/{job_id}/recommendations", headers=headers)
+        assert recommendations_resp.status_code == 200
+        assert "projects" in recommendations_resp.json()
+        assert "learning" in recommendations_resp.json()
+
+        interview_resp = client.get(f"/api/v1/career/{job_id}/interview", headers=headers)
+        assert interview_resp.status_code == 200
+        assert interview_resp.json()["questions"]
+
+        workflow_resp = client.post(
+            "/api/v1/agents/workflows",
+            headers=headers,
+            json={"intent": "Analyze my career gaps", "job_id": job_id},
+        )
+        assert workflow_resp.status_code == 200
+        assert workflow_resp.json()["status"] in {"completed", "waiting_approval"}
+
+        evaluation_resp = client.post(
+            f"/api/v1/career/{job_id}/interview/evaluate",
+            headers=headers,
+            json={
+                "answer": "I use FastAPI to build structured REST services, with tests and PostgreSQL-backed persistence.",
+                "evidence_sources": ["job_description"],
+                "question": "Explain how you would use FastAPI in a production system.",
+            },
+        )
+        assert evaluation_resp.status_code == 200
+        assert "feedback" in evaluation_resp.json()
+        assert "explanation" in evaluation_resp.json()
+        assert "suggested_answer" in evaluation_resp.json()
+        assert "missing_details" in evaluation_resp.json()
+
+        chat_resp = client.post(
+            f"/api/v1/career/{job_id}/chat",
+            headers=headers,
+            json={"message": "Which career gaps should I explain in interviews?"},
+        )
+        assert chat_resp.status_code == 200
+        assert "reply" in chat_resp.json()
+        assert "grounded_sources" in chat_resp.json()
+        assert "sections" in chat_resp.json()
+        assert "action_steps" in chat_resp.json()
+        assert chat_resp.json()["roadmap"]
+
+        versions_resp = client.get(f"/api/v1/jobs/{job_id}/versions", headers=headers)
+        assert versions_resp.status_code == 200
+        assert any(v["kind"] == "original" for v in versions_resp.json()["versions"])
 
         tailor_resp = client.post(
             "/api/v1/jobs/tailor",
@@ -413,6 +586,9 @@ def test_end_to_end_api_flow():
 
         assert job_data["status"] == "completed"
         assert "Docker" in job_data["tailored_resume"]["skills"]
+        versions_resp = client.get(f"/api/v1/jobs/{job_id}/versions", headers=headers)
+        assert versions_resp.status_code == 200
+        assert any(v["kind"] in {"tailored", "edited"} for v in versions_resp.json()["versions"])
 
         pdf_dl = client.get(f"/api/v1/jobs/{job_id}/export?format=pdf", headers=headers)
         assert pdf_dl.status_code == 200

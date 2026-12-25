@@ -1,57 +1,119 @@
-import { JobHistoryItem, JobStatusResponse, ResumeSchema } from "./types";
+import {
+  EvidenceGraphResponse,
+  CareerGapResponse,
+  CareerRecommendationsResponse,
+  InterviewQuestion,
+  InterviewEvaluationResult,
+  CareerChatResponse,
+  JobHistoryItem,
+  JobStatusResponse,
+  ResumeSchema,
+  ResumeVersionItem,
+} from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+let sessionToken: string | null = null;
+let sessionInitialization: Promise<string> | null = null;
+let guestSessionInitialization: Promise<string> | null = null;
 
 function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("rf_token");
+  return sessionToken;
 }
 
 export function setToken(token: string) {
-  if (typeof window !== "undefined") {
-    localStorage.setItem("rf_token", token);
-  }
+  sessionToken = token;
 }
 
 export function clearToken() {
-  if (typeof window !== "undefined") {
-    localStorage.removeItem("rf_token");
-  }
+  sessionToken = null;
 }
 
 export async function createGuestSession(): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/v1/auth/guest`, { method: "POST" });
-  if (!res.ok) throw new Error("Failed to initialize session");
-  const data = await res.json();
-  setToken(data.access_token);
-  return data.access_token;
+  if (guestSessionInitialization) return guestSessionInitialization;
+
+  const initialization = (async () => {
+    const res = await fetch(`${API_BASE}/api/v1/auth/guest`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error("Failed to initialize session");
+    const data = await res.json();
+    setToken(data.access_token);
+    return data.access_token;
+  })();
+  guestSessionInitialization = initialization;
+
+  try {
+    return await initialization;
+  } finally {
+    if (guestSessionInitialization === initialization) {
+      guestSessionInitialization = null;
+    }
+  }
 }
 
-export async function ensureSession(): Promise<string> {
-  const existing = getToken();
-  if (existing) return existing;
-  return createGuestSession();
+export function ensureSession(): Promise<string> {
+  const existingToken = getToken();
+  if (existingToken) return Promise.resolve(existingToken);
+  if (sessionInitialization) return sessionInitialization;
+
+  const initialization = (async () => {
+    if (typeof window !== "undefined") {
+      try {
+        const cookieProbe = await fetch(`${API_BASE}/api/v1/auth/me`, {
+          credentials: "include",
+        });
+        if (cookieProbe.ok) {
+          return getToken() || "";
+        }
+      } catch {
+        // Fall through to create a new guest session.
+      }
+    }
+
+    return createGuestSession();
+  })();
+  sessionInitialization = initialization;
+
+  return initialization.finally(() => {
+    if (sessionInitialization === initialization) {
+      sessionInitialization = null;
+    }
+  });
 }
 
 /** Authenticated fetch that automatically refreshes an expired/invalid JWT session token and retries once. */
 async function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
   let token = await ensureSession();
-  const buildHeaders = (t: string): HeadersInit => ({
-    ...(init.headers || {}),
-    Authorization: `Bearer ${t}`,
-  });
+  const buildHeaders = (t: string): HeadersInit =>
+    t
+      ? {
+          ...(init.headers || {}),
+          Authorization: `Bearer ${t}`,
+        }
+      : (init.headers || {});
 
-  let res = await fetch(url, { ...init, headers: buildHeaders(token) });
+  let res = await fetch(url, {
+    ...init,
+    credentials: "include",
+    headers: buildHeaders(token),
+  });
   if (res.status === 401) {
     clearToken();
     token = await createGuestSession();
-    res = await fetch(url, { ...init, headers: buildHeaders(token) });
+    res = await fetch(url, {
+      ...init,
+      credentials: "include",
+      headers: buildHeaders(token),
+    });
   }
   return res;
 }
 
 export async function getGitHubOAuthUrl(): Promise<string | null> {
-  const res = await fetch(`${API_BASE}/api/v1/auth/github/login`);
+  const res = await fetch(`${API_BASE}/api/v1/auth/github/login`, {
+    credentials: "include",
+  });
   if (!res.ok) return null;
   const data = await res.json();
   return data.authorize_url || null;
@@ -82,6 +144,20 @@ export async function uploadResume(file: File | null, rawText: string): Promise<
     throw new Error(err.detail || "Failed to upload resume");
   }
   return res.json();
+}
+
+export async function updateParsedResume(resumeId: string, parsed: ResumeSchema): Promise<ResumeSchema> {
+  const res = await authFetch(`${API_BASE}/api/v1/resumes/${resumeId}/parsed`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(parsed),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to save parsed resume" }));
+    throw new Error(err.detail || "Failed to save parsed resume");
+  }
+  const data = await res.json();
+  return data.parsed;
 }
 
 export async function createResume(resume: ResumeSchema): Promise<ResumeSchema> {
@@ -165,6 +241,98 @@ export async function listJobs(): Promise<JobHistoryItem[]> {
 export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
   const res = await authFetch(`${API_BASE}/api/v1/jobs/${jobId}`);
   if (!res.ok) throw new Error("Failed to fetch job status");
+  return res.json();
+}
+
+export async function getJobEvidence(jobId: string): Promise<EvidenceGraphResponse> {
+  const res = await authFetch(`${API_BASE}/api/v1/jobs/${jobId}/evidence`);
+  if (!res.ok) throw new Error("Failed to fetch evidence graph");
+  return res.json();
+}
+
+export async function listResumeVersions(jobId: string): Promise<{ versions: ResumeVersionItem[] }> {
+  const res = await authFetch(`${API_BASE}/api/v1/jobs/${jobId}/versions`);
+  if (!res.ok) throw new Error("Failed to fetch resume versions");
+  return res.json();
+}
+
+export async function restoreResumeVersion(jobId: string, versionId: string) {
+  const res = await authFetch(`${API_BASE}/api/v1/jobs/${jobId}/versions/${versionId}/restore`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error("Failed to restore resume version");
+  return res.json();
+}
+
+export async function getCareerGaps(jobId: string): Promise<CareerGapResponse> {
+  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/gaps`);
+  if (!res.ok) throw new Error("Failed to fetch career gaps");
+  return res.json();
+}
+
+export async function getCareerRecommendations(jobId: string): Promise<CareerRecommendationsResponse> {
+  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/recommendations`);
+  if (!res.ok) throw new Error("Failed to fetch career recommendations");
+  return res.json();
+}
+
+export async function getInterview(jobId: string): Promise<{ questions: InterviewQuestion[] }> {
+  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/interview`);
+  if (!res.ok) throw new Error("Failed to prepare interview questions");
+  return res.json();
+}
+
+export async function evaluateInterviewAnswer(
+  jobId: string,
+  answer: string,
+  evidenceSources: string[],
+  question: string = "",
+): Promise<InterviewEvaluationResult> {
+  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/interview/evaluate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answer, evidence_sources: evidenceSources, question }),
+  });
+  if (!res.ok) throw new Error("Failed to evaluate interview answer");
+  return res.json();
+}
+
+export async function sendCareerChat(jobId: string, message: string): Promise<CareerChatResponse> {
+  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to send career assistant message" }));
+    throw new Error(err.detail || "Failed to send career assistant message");
+  }
+  return res.json();
+}
+
+export async function startAgentWorkflow(params: {
+  intent: string;
+  job_id?: string;
+  resume_id?: string;
+  job_description?: string;
+  target_role?: string;
+}) {
+  const res = await authFetch(`${API_BASE}/api/v1/agents/workflows`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) throw new Error("Failed to start agent workflow");
+  return res.json();
+}
+
+export async function approveAgentWorkflow(workflowId: string, approved: boolean) {
+  const res = await authFetch(`${API_BASE}/api/v1/agents/workflows/${workflowId}/approval`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approved }),
+  });
+  if (!res.ok) throw new Error("Failed to submit workflow approval");
   return res.json();
 }
 

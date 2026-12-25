@@ -1,22 +1,29 @@
 from contextlib import asynccontextmanager
+import logging
+import time
+import uuid
 
 from fastapi import FastAPI
+from fastapi import Request
+from sqlalchemy import text
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
-from app.api.v1 import auth, github, jobs, resumes
+from app.api.v1 import auth, agents, career, github, jobs, resumes
 from app.core.config import get_settings
-from app.core.db import init_db
+from app.core.db import AsyncSessionLocal, init_db
 
 settings = get_settings()
 limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
+logger = logging.getLogger("resumeforge.access")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.validate_production_secrets()
     await init_db()
     yield
 
@@ -43,6 +50,28 @@ app.include_router(auth.router, prefix="/api/v1")
 app.include_router(resumes.router, prefix="/api/v1")
 app.include_router(github.router, prefix="/api/v1")
 app.include_router(jobs.router, prefix="/api/v1")
+app.include_router(career.router, prefix="/api/v1")
+app.include_router(agents.router, prefix="/api/v1")
+
+
+@app.middleware("http")
+async def observability_middleware(request: Request, call_next):
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    started = time.perf_counter()
+    response = await call_next(request)
+    duration_ms = round((time.perf_counter() - started) * 1000, 2)
+    response.headers["x-request-id"] = request_id
+    logger.info(
+        "request_completed",
+        extra={
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+        },
+    )
+    return response
 
 
 @app.get("/health")
@@ -53,3 +82,13 @@ async def health():
         "gemini_configured": bool(settings.GEMINI_API_KEY),
         "github_oauth_configured": bool(settings.GITHUB_CLIENT_ID and settings.GITHUB_CLIENT_SECRET),
     }
+
+
+@app.get("/ready")
+async def readiness():
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        return {"status": "ready"}
+    except Exception:
+        return {"status": "not_ready"}

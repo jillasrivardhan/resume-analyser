@@ -48,7 +48,11 @@ async def sync_github_repos(
         user.github_username = username
 
     try:
-        repos = await fetch_github_repos(username=username, access_token=token)
+        repos = await fetch_github_repos(
+            username=username,
+            access_token=token,
+            cache_scope=user.id,
+        )
     except GitHubServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

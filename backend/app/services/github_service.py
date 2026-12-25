@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import re
 from typing import Any
@@ -128,11 +129,15 @@ async def _enrich_repo(
     full_name = repo["full_name"]
     branch = repo.get("default_branch") or "main"
 
-    readme, pkg_json, req_txt, pyproject = await asyncio.gather(
+    readme, pkg_json, req_txt, pyproject, dockerfile, docker_compose, ci_workflow, test_file = await asyncio.gather(
         _fetch_raw_file(client, full_name, branch, "README.md", access_token),
         _fetch_raw_file(client, full_name, branch, "package.json", access_token),
         _fetch_raw_file(client, full_name, branch, "requirements.txt", access_token),
         _fetch_raw_file(client, full_name, branch, "pyproject.toml", access_token),
+        _fetch_raw_file(client, full_name, branch, "Dockerfile", access_token),
+        _fetch_raw_file(client, full_name, branch, "docker-compose.yml", access_token),
+        _fetch_raw_file(client, full_name, branch, ".github/workflows/ci.yml", access_token),
+        _fetch_raw_file(client, full_name, branch, "tests/test_core_flow.py", access_token),
     )
 
     primary_lang = repo.get("language") or ""
@@ -155,6 +160,20 @@ async def _enrich_repo(
             seen.add(low)
             dedup_stack.append(item.strip())
 
+    documentation_evidence = ["README present"] if readme.strip() else []
+    testing_evidence = ["Test file present"] if test_file.strip() or "pytest" in req_txt.lower() or "jest" in pkg_json.lower() else []
+    deployment_evidence = ["Dockerfile present"] if dockerfile.strip() else []
+    if docker_compose.strip():
+        deployment_evidence.append("Docker Compose present")
+    cicd_evidence = ["GitHub Actions workflow present"] if ci_workflow.strip() else []
+    architectural_observations: list[str] = []
+    if pkg_json:
+        architectural_observations.append("JavaScript/TypeScript manifest detected")
+    if req_txt or pyproject:
+        architectural_observations.append("Python dependency manifest detected")
+    if readme and len(readme) > 1500:
+        architectural_observations.append("Detailed README documentation")
+
     return {
         "repo_full_name": full_name,
         "name": repo["name"],
@@ -165,6 +184,11 @@ async def _enrich_repo(
         "topics": repo.get("topics") or [],
         "detected_stack": dedup_stack[:20],
         "readme_excerpt": readme[:2500],
+        "documentation_evidence": documentation_evidence,
+        "testing_evidence": testing_evidence,
+        "deployment_evidence": deployment_evidence,
+        "cicd_evidence": cicd_evidence,
+        "architectural_observations": architectural_observations,
         "stars": repo.get("stargazers_count", 0),
         "is_private": bool(repo.get("private", False)),
     }
@@ -174,9 +198,11 @@ async def fetch_github_repos(
     username: str = "",
     access_token: str = "",
     max_repos: int = 30,
+    cache_scope: str = "",
 ) -> list[dict[str, Any]]:
     """Fetch user's non-fork repositories using only 1 GitHub API call + raw file CDN."""
-    cache_key = f"gh_repos_v3:{username.lower() or 'oauth'}:{bool(access_token)}"
+    identity_scope = hashlib.sha256((cache_scope or f"public:{username.lower()}").encode("utf-8")).hexdigest()[:20]
+    cache_key = f"gh_repos_v4:{identity_scope}:{'private' if access_token else 'public'}"
     cached = await cache_get_json(cache_key)
     if cached is not None:
         return cached
@@ -359,6 +385,11 @@ def rank_repos_for_jd(
                 relevance_score=score,
                 matched_jd_keywords=list(dict.fromkeys(matched_kw + domain_hits[:4] + stack_hits[:4]))[:8],
                 relevance_reason="; ".join(reason_parts),
+                documentation_evidence=repo.get("documentation_evidence", []),
+                testing_evidence=repo.get("testing_evidence", []),
+                deployment_evidence=repo.get("deployment_evidence", []),
+                cicd_evidence=repo.get("cicd_evidence", []),
+                architectural_observations=repo.get("architectural_observations", []),
             )
         )
 

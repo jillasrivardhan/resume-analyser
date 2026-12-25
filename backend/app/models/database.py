@@ -84,3 +84,115 @@ class TailorJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
     user: Mapped["User"] = relationship(back_populates="jobs")
+
+
+class StructuredJobProfile(Base):
+    __tablename__ = "structured_job_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str | None] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), nullable=True, index=True)
+    job_title: Mapped[str] = mapped_column(String(255), default="")
+    profile_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    source_version: Mapped[str] = mapped_column(String(32), default="jd-profile-v1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class EvidenceRecord(Base):
+    __tablename__ = "evidence_records"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str | None] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), nullable=True, index=True)
+    category: Mapped[str] = mapped_column(String(32), index=True)
+    claim_type: Mapped[str] = mapped_column(String(64), index=True)
+    claim_text: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(32))
+    source_id: Mapped[str] = mapped_column(String(255), default="")
+    confidence: Mapped[float] = mapped_column(default=1.0)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class EvidenceRelationship(Base):
+    __tablename__ = "evidence_relationships"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    requirement_id: Mapped[str] = mapped_column(String(36), index=True)
+    evidence_id: Mapped[str] = mapped_column(ForeignKey("evidence_records.id", ondelete="CASCADE"), index=True)
+    match_status: Mapped[str] = mapped_column(String(32), default="matched")
+    match_basis: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ResumeVersion(Base):
+    __tablename__ = "resume_versions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    resume_id: Mapped[str] = mapped_column(ForeignKey("resumes.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str | None] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(255), default="Resume Version")
+    kind: Mapped[str] = mapped_column(String(32), default="original")
+    resume_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    ats_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    grounding_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class CareerGapAnalysis(Base):
+    __tablename__ = "career_gap_analyses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), index=True)
+    gap_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ProjectRecommendation(Base):
+    __tablename__ = "project_recommendations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), index=True)
+    recommendation_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class LearningRecommendation(Base):
+    __tablename__ = "learning_recommendations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), index=True)
+    recommendation_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class InterviewSession(Base):
+    __tablename__ = "interview_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), index=True)
+    session_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class AgentWorkflowExecution(Base):
+    __tablename__ = "agent_workflow_executions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    tailor_job_id: Mapped[str | None] = mapped_column(ForeignKey("tailor_jobs.id", ondelete="CASCADE"), nullable=True, index=True)
+    intent: Mapped[str] = mapped_column(String(64), default="analyze")
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    state_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    step_log_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requires_human_approval: Mapped[bool] = mapped_column(default=False)
+    approved: Mapped[bool | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

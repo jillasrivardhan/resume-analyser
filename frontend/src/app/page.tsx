@@ -33,7 +33,17 @@ import {
   ensureSession,
   getGitHubOAuthUrl,
   getJobStatus,
+  getJobEvidence,
+  getCareerGaps,
+  getCareerRecommendations,
+  getInterview,
+  evaluateInterviewAnswer,
+  sendCareerChat,
+  startAgentWorkflow,
+  approveAgentWorkflow,
   listJobs,
+  listResumeVersions,
+  restoreResumeVersion,
   saveTailoredResume,
   setToken,
   startAnalysis,
@@ -41,7 +51,19 @@ import {
   uploadResume,
   validateGitHubUsername,
 } from "@/lib/api";
-import { ATSAnalysis, JobHistoryItem, JobStatusResponse, ResumeSchema } from "@/lib/types";
+import {
+  ATSAnalysis,
+  EvidenceGraphResponse,
+  CareerGapResponse,
+  CareerRecommendationsResponse,
+  InterviewQuestion,
+  InterviewEvaluationResult,
+  CareerChatResponse,
+  JobHistoryItem,
+  JobStatusResponse,
+  ResumeSchema,
+  ResumeVersionItem,
+} from "@/lib/types";
 
 function ATSScorePanel({
   title,
@@ -151,6 +173,12 @@ function ATSScorePanel({
   );
 }
 
+interface CareerChatMessage {
+  role: "user" | "assistant";
+  text: string;
+  response?: CareerChatResponse;
+}
+
 function createSaiResumeDraft(): ResumeSchema {
   return {
     contact: {
@@ -240,7 +268,7 @@ function LineItemsEditor({
 export default function HomePage() {
   const [darkMode, setDarkMode] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [tab, setTab] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [tab, setTab] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11>(1);
   const [editMode, setEditMode] = useState(false);
 
   const [file, setFile] = useState<File | null>(null);
@@ -252,6 +280,9 @@ export default function HomePage() {
   const [createDraft, setCreateDraft] = useState<ResumeSchema>(createSaiResumeDraft);
   const [createdResume, setCreatedResume] = useState<ResumeSchema | null>(null);
   const [githubUsername, setGithubUsername] = useState("");
+  const [githubUsernameSuggestions, setGithubUsernameSuggestions] = useState<string[]>([]);
+  const [workspaceQuery, setWorkspaceQuery] = useState("");
+  const [targetRoleSuggestions, setTargetRoleSuggestions] = useState<string[]>([]);
   const [oauthUrl, setOauthUrl] = useState<string | null>(null);
 
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
@@ -261,6 +292,18 @@ export default function HomePage() {
   const [jobData, setJobData] = useState<JobStatusResponse | null>(null);
   const [draftResume, setDraftResume] = useState<ResumeSchema | null>(null);
   const [history, setHistory] = useState<JobHistoryItem[]>([]);
+  const [evidenceGraph, setEvidenceGraph] = useState<EvidenceGraphResponse | null>(null);
+  const [resumeVersions, setResumeVersions] = useState<ResumeVersionItem[]>([]);
+  const [careerGaps, setCareerGaps] = useState<CareerGapResponse | null>(null);
+  const [careerRecommendations, setCareerRecommendations] = useState<CareerRecommendationsResponse | null>(null);
+  const [interviewQuestions, setInterviewQuestions] = useState<InterviewQuestion[]>([]);
+  const [selectedInterviewQuestion, setSelectedInterviewQuestion] = useState("");
+  const [interviewAnswer, setInterviewAnswer] = useState("");
+  const [interviewEvaluation, setInterviewEvaluation] = useState<InterviewEvaluationResult | null>(null);
+  const [assistantIntent, setAssistantIntent] = useState("");
+  const [chatMessages, setChatMessages] = useState<CareerChatMessage[]>([]);
+  const [isChatSending, setIsChatSending] = useState(false);
+  const [workflowResult, setWorkflowResult] = useState<Record<string, unknown> | null>(null);
 
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
   const [confirmedSkills, setConfirmedSkills] = useState<string[]>([]);
@@ -302,10 +345,8 @@ export default function HomePage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get("token");
     const gh = params.get("github");
-    if (urlToken) {
-      setToken(urlToken);
+    if (gh) {
       if (gh) setGithubUsername(gh);
       window.history.replaceState({}, "", "/");
     }
@@ -315,6 +356,36 @@ export default function HomePage() {
     getGitHubOAuthUrl().then(setOauthUrl).catch(() => {});
   }, [refreshHistory]);
 
+  useEffect(() => {
+    try {
+      const savedGithub = JSON.parse(localStorage.getItem("rf_github_suggestions") || "[]");
+      if (Array.isArray(savedGithub)) setGithubUsernameSuggestions(savedGithub.filter((value) => typeof value === "string"));
+      const savedRoles = JSON.parse(localStorage.getItem("rf_role_suggestions") || "[]");
+      if (Array.isArray(savedRoles)) setTargetRoleSuggestions(savedRoles.filter((value) => typeof value === "string"));
+    } catch {
+      setGithubUsernameSuggestions([]);
+      setTargetRoleSuggestions([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!jobData?.job_id) return;
+    if (tab === 8) {
+      getCareerGaps(jobData.job_id).then(setCareerGaps).catch(() => setCareerGaps(null));
+    } else if (tab === 9) {
+      getCareerRecommendations(jobData.job_id)
+        .then(setCareerRecommendations)
+        .catch(() => setCareerRecommendations(null));
+    } else if (tab === 10) {
+      getInterview(jobData.job_id)
+        .then((session) => {
+          setInterviewQuestions(session.questions);
+          setSelectedInterviewQuestion(session.questions[0]?.question || "");
+        })
+        .catch(() => setInterviewQuestions([]));
+    }
+  }, [tab, jobData?.job_id]);
+
   async function loadHistoryJob(jobId: string) {
     setErrorMsg(null);
     setLoadingMsg("Loading saved session...");
@@ -323,6 +394,12 @@ export default function HomePage() {
       setJobData(data);
       setDraftResume(data.tailored_resume);
       setEditMode(false);
+      const [evidence, versions] = await Promise.all([
+        getJobEvidence(jobId).catch(() => null),
+        listResumeVersions(jobId).catch(() => ({ versions: [] })),
+      ]);
+      setEvidenceGraph(evidence);
+      setResumeVersions(versions.versions);
       setLoadingMsg(null);
       if (data.tailored_resume) {
         setTab(3);
@@ -423,17 +500,36 @@ export default function HomePage() {
     }
 
     const cleanGh = githubUsername.trim().replace(/^@/, "");
-    if (cleanGh) {
-      try {
-        setLoadingMsg(`Checking GitHub profile "${cleanGh}"...`);
-        await validateGitHubUsername(cleanGh);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : `GitHub profile '${cleanGh}' was not found.`;
-        setLoadingMsg(null);
-        setGithubError(msg);
-        setErrorMsg(msg);
-        return; // STOP here — do not upload or proceed to next process!
+    if (!cleanGh) {
+      const msg = "Enter a valid GitHub profile name before starting the analysis.";
+      setGithubError(msg);
+      setErrorMsg(msg);
+      return;
+    }
+
+    try {
+      setLoadingMsg(`Checking GitHub profile "${cleanGh}"...`);
+      await validateGitHubUsername(cleanGh);
+      const nextGithubSuggestions = [
+        cleanGh,
+        ...githubUsernameSuggestions.filter((value) => value.toLowerCase() !== cleanGh.toLowerCase()),
+      ].slice(0, 8);
+      setGithubUsernameSuggestions(nextGithubSuggestions);
+      localStorage.setItem("rf_github_suggestions", JSON.stringify(nextGithubSuggestions));
+      if (targetRole.trim()) {
+        const nextRoleSuggestions = [
+          targetRole.trim(),
+          ...targetRoleSuggestions.filter((value) => value.toLowerCase() !== targetRole.trim().toLowerCase()),
+        ].slice(0, 8);
+        setTargetRoleSuggestions(nextRoleSuggestions);
+        localStorage.setItem("rf_role_suggestions", JSON.stringify(nextRoleSuggestions));
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `GitHub profile '${cleanGh}' was not found.`;
+      setLoadingMsg(null);
+      setGithubError(msg);
+      setErrorMsg(msg);
+      return;
     }
 
     try {
@@ -455,6 +551,12 @@ export default function HomePage() {
         .map((r) => r.repo_full_name);
       setSelectedRepos(topRepos);
       setConfirmedSkills([]);
+      const [evidence, versions] = await Promise.all([
+        getJobEvidence(job_id).catch(() => null),
+        listResumeVersions(job_id).catch(() => ({ versions: [] })),
+      ]);
+      setEvidenceGraph(evidence);
+      setResumeVersions(versions.versions);
       setLoadingMsg(null);
       await refreshHistory();
     } catch (err) {
@@ -475,6 +577,12 @@ export default function HomePage() {
         preserve_existing_projects: preserveOriginalProjects,
       });
       await pollUntil(jobData.job_id, ["completed"]);
+      const [evidence, versions] = await Promise.all([
+        getJobEvidence(jobData.job_id).catch(() => null),
+        listResumeVersions(jobData.job_id).catch(() => ({ versions: [] })),
+      ]);
+      setEvidenceGraph(evidence);
+      setResumeVersions(versions.versions);
       setLoadingMsg(null);
       setEditMode(false);
       await refreshHistory();
@@ -594,6 +702,90 @@ export default function HomePage() {
     }
   }
 
+  async function handleRestoreVersion(versionId: string) {
+    if (!jobData) return;
+    try {
+      setLoadingMsg("Restoring resume version...");
+      await restoreResumeVersion(jobData.job_id, versionId);
+      await loadHistoryJob(jobData.job_id);
+      setLoadingMsg(null);
+      setSaveToast("Resume version restored.");
+      setTimeout(() => setSaveToast(null), 2500);
+    } catch (err) {
+      setLoadingMsg(null);
+      setErrorMsg(err instanceof Error ? err.message : "Failed to restore version");
+    }
+  }
+
+  async function handleSendChat() {
+    if (!jobData || !assistantIntent.trim() || isChatSending) return;
+    const message = assistantIntent.trim();
+    setChatMessages((messages) => [...messages, { role: "user", text: message }]);
+    setAssistantIntent("");
+    setIsChatSending(true);
+    try {
+      setLoadingMsg("Thinking...");
+      const response = await sendCareerChat(jobData.job_id, message);
+      setChatMessages((messages) => [
+        ...messages,
+        { role: "assistant", text: response.reply, response },
+      ]);
+    } catch (err) {
+      setChatMessages((messages) => [
+        ...messages,
+        { role: "assistant", text: err instanceof Error ? err.message : "I could not answer that question." },
+      ]);
+    } finally {
+      setIsChatSending(false);
+      setLoadingMsg(null);
+    }
+  }
+
+  async function handleStartWorkflow() {
+    if (!assistantIntent.trim()) return;
+    try {
+      setLoadingMsg("Running the career assistant workflow...");
+      const result = await startAgentWorkflow({
+        intent: assistantIntent,
+        job_id: jobData?.job_id,
+        resume_id: undefined,
+      });
+      setWorkflowResult(result);
+      setLoadingMsg(null);
+    } catch (err) {
+      setLoadingMsg(null);
+      setErrorMsg(err instanceof Error ? err.message : "Failed to start workflow");
+    }
+  }
+
+  async function handleWorkflowApproval(approved: boolean) {
+    if (!workflowResult?.workflow_id) return;
+    try {
+      const result = await approveAgentWorkflow(String(workflowResult.workflow_id), approved);
+      setWorkflowResult({ ...workflowResult, ...result });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to update workflow approval");
+    }
+  }
+
+  async function handleEvaluateInterviewAnswer() {
+    if (!jobData || !interviewAnswer.trim()) return;
+    try {
+      setLoadingMsg("Evaluating your answer...");
+      const result = await evaluateInterviewAnswer(
+        jobData.job_id,
+        interviewAnswer,
+        ["job_description"],
+        selectedInterviewQuestion,
+      );
+      setInterviewEvaluation(result);
+      setLoadingMsg(null);
+    } catch (err) {
+      setLoadingMsg(null);
+      setErrorMsg(err instanceof Error ? err.message : "Failed to evaluate answer");
+    }
+  }
+
   function toggleRepo(fullName: string) {
     setSelectedRepos((prev) =>
       prev.includes(fullName) ? prev.filter((x) => x !== fullName) : [...prev, fullName]
@@ -610,7 +802,7 @@ export default function HomePage() {
     <div className={`flex min-h-screen transition-colors duration-200 ${theme.pageBg}`}>
       {/* ChatGPT-Style History Sidebar with Delete */}
       {sidebarOpen && (
-        <aside className={`flex w-72 shrink-0 flex-col p-4 ${theme.sidebarBg}`}>
+        <aside className={`flex w-80 shrink-0 flex-col p-4 ${theme.sidebarBg}`}>
           <button
             type="button"
             onClick={startNewTask}
@@ -620,9 +812,61 @@ export default function HomePage() {
             New Resume Task
           </button>
 
+          <div className="mb-3">
+            <input
+              type="search"
+              value={workspaceQuery}
+              onChange={(event) => setWorkspaceQuery(event.target.value)}
+              placeholder="Search workspace or previous actions..."
+              className={`w-full rounded-xl px-3 py-2 text-xs focus:outline-none ${theme.inputCls}`}
+            />
+          </div>
+
+          <div className="mb-4">
+            <div className="mb-2 px-1 text-xs font-bold uppercase tracking-wider opacity-70">
+              Workspace
+            </div>
+            <nav className="space-y-1.5" aria-label="Workspace sections">
+              {[
+                { num: 1, label: "Upload Resume", icon: Upload },
+                { num: 2, label: "GitHub Projects", icon: Github },
+                { num: 3, label: "Resume Editor", icon: Edit3 },
+                { num: 4, label: "ATS Score", icon: BarChart3 },
+                { num: 5, label: "Create Resume", icon: Plus },
+                { num: 6, label: "Evidence Explorer", icon: ShieldCheck },
+                { num: 7, label: "Resume Versions", icon: History },
+                { num: 8, label: "Career Gap Analysis", icon: BarChart3 },
+                { num: 9, label: "Projects & Learning", icon: Sparkles },
+                { num: 10, label: "Interview Prep", icon: FileText },
+                { num: 11, label: "AI Career Assistant", icon: Sparkles },
+              ].filter((item) =>
+                !workspaceQuery.trim()
+                  ? true
+                  : item.label.toLowerCase().includes(workspaceQuery.trim().toLowerCase())
+              ).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.num}
+                    type="button"
+                    onClick={() => setTab(item.num as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11)}
+                    className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-bold transition ${
+                      tab === item.num ? theme.tabActive : theme.tabIdle
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="mb-2 border-t border-slate-500/20 pt-3">
           <div className="mb-2 flex items-center gap-2 px-1 text-xs font-bold uppercase tracking-wider opacity-70">
             <History className="h-3.5 w-3.5" />
             Previous Resumes
+          </div>
           </div>
 
           <div className="flex-1 space-y-2 overflow-y-auto pr-1">
@@ -631,7 +875,15 @@ export default function HomePage() {
                 Your past resume analyses and tailored PDFs will appear here.
               </p>
             ) : (
-              history.map((item) => {
+              history
+                .filter((item) =>
+                  !workspaceQuery.trim()
+                    ? true
+                    : `${item.target_role} ${item.status} ${item.candidate_name}`
+                        .toLowerCase()
+                        .includes(workspaceQuery.trim().toLowerCase())
+                )
+                .map((item) => {
                 const isActive = jobData?.job_id === item.job_id;
                 return (
                   <div
@@ -727,28 +979,6 @@ export default function HomePage() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-7">
-          {/* 4 Directly-Clickable Tabs */}
-          <div className="mb-7 flex flex-wrap items-center gap-3 text-sm font-bold">
-            {[
-              { num: 1, label: "1. Upload Resume" },
-              { num: 2, label: "2. GitHub Projects" },
-              { num: 3, label: "3. Edit & Download Resume" },
-              { num: 4, label: "4. New Resume ATS Score" },
-              { num: 5, label: "5. Create New Resume" },
-            ].map((s) => (
-              <button
-                key={s.num}
-                type="button"
-                onClick={() => setTab(s.num as 1 | 2 | 3 | 4 | 5)}
-                className={`rounded-xl px-4 py-2.5 transition ${
-                  tab === s.num ? theme.tabActive : theme.tabIdle
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-
           {errorMsg && (
             <div className="mb-6 flex items-center gap-2 rounded-xl border-2 border-red-500 bg-red-500/15 px-4 py-3 text-sm font-bold text-red-500">
               <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -861,13 +1091,14 @@ export default function HomePage() {
                     />
                   </div>
 
-                  <div>
+                  <div className="relative">
                     <label className={`mb-1 flex items-center gap-1.5 text-xs font-bold ${theme.textMuted}`}>
                       <Github className="h-3.5 w-3.5" />
-                      GitHub Username
+                      GitHub Username <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="text"
+                      required
                       value={githubUsername}
                       onChange={(e) => {
                         setGithubUsername(e.target.value);
@@ -878,6 +1109,23 @@ export default function HomePage() {
                         githubError ? "border-2 border-red-500 bg-red-500/10" : theme.inputCls
                       }`}
                     />
+                    {githubUsername.length === 0 && githubUsernameSuggestions.length > 0 && (
+                      <div className={`absolute z-20 mt-1 w-full rounded-xl p-1.5 shadow-lg ${theme.cardBg}`}>
+                        <p className={`px-2 py-1 text-[10px] font-bold uppercase ${theme.textMuted}`}>
+                          Previously used
+                        </p>
+                        {githubUsernameSuggestions.slice(0, 5).map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => setGithubUsername(suggestion)}
+                            className="w-full rounded-lg px-2 py-1.5 text-left text-xs font-bold hover:bg-violet-500/10"
+                          >
+                            @{suggestion}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {githubError && (
                       <p className="mt-1.5 flex items-center gap-1.5 text-xs font-bold text-red-500">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -890,13 +1138,29 @@ export default function HomePage() {
                 <div className={`flex flex-col p-6 ${theme.cardBg}`}>
                   <h2 className="mb-4 text-base font-bold">Target Job Description</h2>
 
-                  <input
-                    type="text"
-                    value={targetRole}
-                    onChange={(e) => setTargetRole(e.target.value)}
-                    placeholder="Target Role Title (e.g. AI / ML Engineer)"
-                    className={`mb-3 w-full rounded-xl px-3 py-2 text-sm focus:outline-none ${theme.inputCls}`}
-                  />
+                  <div className="relative mb-3">
+                    <input
+                      type="text"
+                      value={targetRole}
+                      onChange={(e) => setTargetRole(e.target.value)}
+                      placeholder="Target Role Title (e.g. AI / ML Engineer)"
+                      className={`w-full rounded-xl px-3 py-2 text-sm focus:outline-none ${theme.inputCls}`}
+                    />
+                    {targetRole.length === 0 && targetRoleSuggestions.length > 0 && (
+                      <div className={`absolute z-20 mt-1 w-full rounded-xl p-1.5 shadow-lg ${theme.cardBg}`}>
+                        {targetRoleSuggestions.slice(0, 5).map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => setTargetRole(suggestion)}
+                            className="w-full rounded-lg px-2 py-1.5 text-left text-xs font-bold hover:bg-violet-500/10"
+                          >
+                            {suggestion}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   <textarea
                     rows={11}
@@ -2038,6 +2302,388 @@ export default function HomePage() {
                     </section>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+          {tab === 6 && (
+            <div className={`p-6 ${theme.cardBg}`}>
+              <h2 className="mb-2 text-lg font-bold">Evidence Explorer</h2>
+              {!evidenceGraph?.evidence?.length ? (
+                <p className={`text-sm ${theme.textMuted}`}>
+                  Run an analysis to build the evidence graph.
+                </p>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {evidenceGraph.evidence.map((item) => (
+                    <div key={item.evidence_id} className="rounded-xl border border-slate-500/30 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold">{item.claim_text}</span>
+                        <span className="rounded-full bg-violet-500/15 px-2 py-1 text-xs font-bold text-violet-500">
+                          {Math.round(item.confidence * 100)}%
+                        </span>
+                      </div>
+                      <p className={`mt-1 text-xs ${theme.textMuted}`}>
+                        {item.category.replace(/_/g, " ")} • {item.source_type}: {item.source_id}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {tab === 7 && (
+            <div className={`p-6 ${theme.cardBg}`}>
+              <h2 className="mb-4 text-lg font-bold">Resume Versions</h2>
+              {!resumeVersions.length ? (
+                <p className={`text-sm ${theme.textMuted}`}>
+                  Resume versions will appear after analysis and tailoring.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {resumeVersions.map((version) => (
+                    <div key={version.version_id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-500/30 p-4">
+                      <div>
+                        <p className="text-sm font-bold">{version.name}</p>
+                        <p className={`text-xs ${theme.textMuted}`}>
+                          {version.kind} • ATS {version.ats_score ?? "—"}
+                        </p>
+                      </div>
+                      {version.kind !== "original" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreVersion(version.version_id)}
+                          className={`rounded-xl px-3 py-2 text-xs font-bold ${theme.tabIdle}`}
+                        >
+                          Restore
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {tab === 8 && (
+            <div className={`p-6 ${theme.cardBg}`}>
+              <h2 className="mb-4 text-lg font-bold">Career Gap Analysis</h2>
+              {!careerGaps ? (
+                <p className={`text-sm ${theme.textMuted}`}>Run an analysis to compare your evidence against the target role.</p>
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-xl border border-emerald-500/30 p-4">
+                    <h3 className="mb-2 text-sm font-bold text-emerald-500">Strong evidence</h3>
+                    {careerGaps.strong_evidence.map((gap) => (
+                      <div key={gap.skill} className="mb-2 text-sm">
+                        <p className="font-bold">{gap.skill}</p>
+                        <p className={theme.textMuted}>{gap.recommendation}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded-xl border border-amber-500/30 p-4">
+                    <h3 className="mb-2 text-sm font-bold text-amber-500">Partial evidence</h3>
+                    {careerGaps.partial_evidence.map((gap) => (
+                      <div key={gap.skill} className="mb-2 text-sm">
+                        <p className="font-bold">{gap.skill}</p>
+                        <p className={theme.textMuted}>{gap.recommendation}</p>
+                        {gap.evidence_sources.length > 0 && (
+                          <p className="mt-1 text-xs">Sources: {gap.evidence_sources.join(", ")}</p>
+                        )}
+                      </div>
+                    ))}
+                    {careerGaps.partial_evidence.length === 0 && (
+                      <p className={`text-sm ${theme.textMuted}`}>No GitHub-only evidence detected.</p>
+                    )}
+                  </div>
+                  <div className="rounded-xl border border-red-500/30 p-4 md:col-span-2">
+                    <h3 className="mb-2 text-sm font-bold text-red-500">Missing evidence</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {careerGaps.missing_evidence.map((gap) => (
+                        <div key={gap.skill} className="max-w-xs rounded-xl bg-red-500/10 px-3 py-2">
+                          <p className="text-xs font-bold">{gap.skill}</p>
+                          <p className={`mt-1 text-[11px] ${theme.textMuted}`}>{gap.recommendation}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {tab === 9 && (
+            <div className="space-y-6">
+              {!careerRecommendations ? (
+                <div className={`p-6 ${theme.cardBg}`}>
+                  <p className={`text-sm ${theme.textMuted}`}>Run an analysis to generate project and learning recommendations.</p>
+                </div>
+              ) : (
+                <>
+                  <div className={`p-6 ${theme.cardBg}`}>
+                    <h2 className="mb-4 text-lg font-bold">Practical Project Recommendations</h2>
+                    <div className="grid gap-3 md:grid-cols-2">
+                      {careerRecommendations.projects.map((project) => (
+                        <div key={project.title} className="rounded-xl border border-slate-500/30 p-4">
+                          <p className="text-sm font-bold">{project.title}</p>
+                          <p className={`mt-1 text-xs ${theme.textMuted}`}>{project.problem_statement}</p>
+                          <p className="mt-2 text-xs"><strong>Architecture:</strong> {project.architecture.join(" • ")}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className={`p-6 ${theme.cardBg}`}>
+                    <h2 className="mb-4 text-lg font-bold">Learning Recommendations</h2>
+                    {careerRecommendations.learning.map((learning) => (
+                      <div key={learning.topic} className="mb-3 rounded-xl border border-slate-500/30 p-4">
+                        <p className="text-sm font-bold">{learning.topic}</p>
+                        <p className={`mt-1 text-xs ${theme.textMuted}`}>{learning.objectives.join(" • ")}</p>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {tab === 10 && (
+            <div className={`p-6 ${theme.cardBg}`}>
+              <h2 className="mb-4 text-lg font-bold">Interview Preparation</h2>
+              {!jobData ? (
+                <p className={`text-sm ${theme.textMuted}`}>Run an analysis first.</p>
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-3">
+                    {interviewQuestions.map((question, index) => (
+                      <button
+                        key={`${question.category}-${index}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedInterviewQuestion(question.question);
+                          setInterviewEvaluation(null);
+                        }}
+                        className={`w-full rounded-xl border p-4 text-left ${
+                          selectedInterviewQuestion === question.question
+                            ? "border-violet-500 bg-violet-500/10"
+                            : "border-slate-500/30"
+                        }`}
+                      >
+                        <p className="text-xs font-bold uppercase text-violet-500">{question.category}</p>
+                        <p className="mt-1 text-sm">{question.question}</p>
+                      </button>
+                    ))}
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold">Your answer</label>
+                    <textarea
+                      rows={8}
+                      value={interviewAnswer}
+                      onChange={(event) => setInterviewAnswer(event.target.value)}
+                      className={`w-full rounded-xl p-3 text-sm ${theme.inputCls}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleEvaluateInterviewAnswer}
+                      className={`mt-3 rounded-xl px-4 py-2 text-xs font-bold ${theme.accentBtn}`}
+                    >
+                      Evaluate Answer
+                    </button>
+                    {interviewEvaluation && (
+                      <div className="mt-3 space-y-3 rounded-xl border border-emerald-500/30 p-4 text-sm">
+                        <p className="font-bold">{interviewEvaluation.feedback}</p>
+                        {interviewEvaluation.explanation && (
+                          <p className={theme.textMuted}>{interviewEvaluation.explanation}</p>
+                        )}
+                        {interviewEvaluation.missing_details.length > 0 && (
+                          <div>
+                            <p className="text-xs font-bold uppercase text-amber-500">Missing details</p>
+                            <ul className="mt-1 list-disc pl-5">
+                              {interviewEvaluation.missing_details.map((detail) => (
+                                <li key={detail}>{detail}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {interviewEvaluation.suggested_answer && (
+                          <div className="rounded-xl bg-violet-500/10 p-3">
+                            <p className="mb-1 text-xs font-bold uppercase text-violet-500">How to say it</p>
+                            <p>{interviewEvaluation.suggested_answer}</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {tab === 11 && (
+            <div className={`p-6 ${theme.cardBg}`}>
+              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold">AI Career Assistant</h2>
+                  <p className={`mt-1 text-sm ${theme.textMuted}`}>
+                    Ask about this resume, target job, career gaps, interview answers, ATS evidence, or resume improvements.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatMessages([]);
+                    setAssistantIntent("");
+                  }}
+                  disabled={chatMessages.length === 0 || isChatSending}
+                  className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40 ${theme.tabIdle}`}
+                  aria-label="Clear career assistant chat"
+                  title={isChatSending ? "Wait for the current reply before clearing" : "Clear chat"}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear chat
+                </button>
+              </div>
+              {!jobData ? (
+                <p className={`text-sm ${theme.textMuted}`}>Run a resume and job analysis first.</p>
+              ) : (
+                <>
+                  <div className="mb-4 h-[420px] space-y-3 overflow-y-auto rounded-xl border border-slate-500/30 p-4">
+                    {chatMessages.length === 0 ? (
+                      <div className="mx-auto mt-16 max-w-md text-center">
+                        <Sparkles className="mx-auto mb-3 h-8 w-8 text-violet-500" />
+                        <p className="text-sm font-bold">Your evidence-grounded career chat</p>
+                        <p className={`mt-1 text-xs ${theme.textMuted}`}>
+                          I can answer resume and job questions without inventing candidate experience.
+                        </p>
+                        <div className="mt-4 flex flex-wrap justify-center gap-2">
+                          {[
+                            "Analyze my career gaps",
+                            "How should I improve my resume?",
+                            "Prepare interview questions",
+                            "Explain my strongest evidence",
+                          ].map((prompt) => (
+                            <button
+                              key={prompt}
+                              type="button"
+                              onClick={() => {
+                                setAssistantIntent(prompt);
+                              }}
+                              className={`rounded-full px-3 py-1.5 text-xs font-bold ${theme.tabIdle}`}
+                            >
+                              {prompt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      chatMessages.map((message, index) => (
+                        <div
+                          key={index}
+                          className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                        >
+                          <div
+                            className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm ${
+                              message.role === "user"
+                                ? "bg-violet-600 text-white"
+                                : "border border-slate-500/30 bg-slate-500/10"
+                            }`}
+                          >
+                            {message.role === "user" || !message.response ? (
+                              <p className="whitespace-pre-wrap">{message.text}</p>
+                            ) : (
+                              <div className="space-y-4">
+                                <p className="whitespace-pre-wrap font-medium">{message.response.reply}</p>
+                                {message.response.sections.length > 0 && (
+                                  <div className="space-y-3">
+                                    {message.response.sections.map((section, sectionIndex) => (
+                                      <section key={`${section.title}-${sectionIndex}`} className="rounded-xl border border-slate-500/20 p-3">
+                                        <h3 className="mb-1 text-xs font-bold uppercase tracking-wide text-violet-500">{section.title}</h3>
+                                        <p className="whitespace-pre-wrap">{section.content}</p>
+                                      </section>
+                                    ))}
+                                  </div>
+                                )}
+                                {message.response.action_steps.length > 0 && (
+                                  <section>
+                                    <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-violet-500">Next steps</h3>
+                                    <ol className="list-decimal space-y-1 pl-5">
+                                      {message.response.action_steps.map((step, stepIndex) => (
+                                        <li key={`${stepIndex}-${step}`}>{step}</li>
+                                      ))}
+                                    </ol>
+                                  </section>
+                                )}
+                                {message.response.roadmap.length > 0 && (
+                                  <section>
+                                    <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-violet-500">Roadmap</h3>
+                                    <div className="space-y-2">
+                                      {message.response.roadmap.map((phase, phaseIndex) => (
+                                        <div key={`${phase.phase}-${phaseIndex}`} className="rounded-xl border border-violet-500/20 p-3">
+                                          <h4 className="font-bold">{phaseIndex + 1}. {phase.phase}</h4>
+                                          <p className={`mt-1 ${theme.textMuted}`}>{phase.goal}</p>
+                                          {phase.tasks.length > 0 && (
+                                            <ul className="mt-2 list-disc space-y-1 pl-5">
+                                              {phase.tasks.map((task, taskIndex) => (
+                                                <li key={`${taskIndex}-${task}`}>{task}</li>
+                                              ))}
+                                            </ul>
+                                          )}
+                                          {phase.deliverable && (
+                                            <p className="mt-2 text-xs"><strong>Deliverable:</strong> {phase.deliverable}</p>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </section>
+                                )}
+                                {message.response.caveat && (
+                                  <p className={`border-l-2 border-amber-500 pl-3 text-xs ${theme.textMuted}`}>
+                                    {message.response.caveat}
+                                  </p>
+                                )}
+                                {message.response.grounded_sources.length > 0 && (
+                                  <p className={`text-[11px] ${theme.textMuted}`}>
+                                    Evidence: {message.response.grounded_sources.join(", ")}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            {message.response?.suggestions && message.response.suggestions.length > 0 && (
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                {message.response.suggestions.map((suggestion) => (
+                                  <button
+                                    key={suggestion}
+                                    type="button"
+                                    onClick={() => setAssistantIntent(suggestion)}
+                                    className="rounded-full border border-violet-500/40 px-2.5 py-1 text-xs font-bold hover:bg-violet-500/10"
+                                  >
+                                    {suggestion}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="flex gap-3">
+                    <input
+                      value={assistantIntent}
+                      onChange={(event) => setAssistantIntent(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          void handleSendChat();
+                        }
+                      }}
+                      placeholder="Ask a question about this resume or target job..."
+                      className={`flex-1 rounded-xl px-3 py-3 text-sm ${theme.inputCls}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendChat}
+                      disabled={!assistantIntent.trim() || Boolean(loadingMsg)}
+                      className={`rounded-xl px-5 py-3 text-sm font-bold disabled:opacity-50 ${theme.accentBtn}`}
+                    >
+                      Send
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           )}

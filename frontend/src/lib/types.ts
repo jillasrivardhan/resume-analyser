@@ -49,6 +49,7 @@ export interface ResumeSchema {
   extra_sections?: Array<{ title: string; bullets: string[] }>;
   section_order?: string[];
   structure_mode?: "uploaded" | "deloitte" | "sai";
+  field_confidence?: Record<string, number>;
 }
 
 export interface MissingKeywordItem {
@@ -65,7 +66,15 @@ export interface ATSAnalysis {
     section_completeness_score: number;
     impact_score: number;
     formatting_score: number;
+    required_skill_match_score?: number;
+    preferred_skill_match_score?: number;
+    project_relevance_score?: number;
+    achievement_quality_score?: number;
   };
+  methodology_version?: string;
+  required_skill_match_percent?: number;
+  preferred_skill_match_percent?: number;
+  project_relevance_score?: number;
   matched_keywords: string[];
   missing_keywords: MissingKeywordItem[];
   recommendations: string[];
@@ -89,6 +98,11 @@ export interface GitHubRepoMatch {
   relevance_score: number;
   matched_jd_keywords: string[];
   relevance_reason: string;
+  documentation_evidence?: string[];
+  testing_evidence?: string[];
+  deployment_evidence?: string[];
+  cicd_evidence?: string[];
+  architectural_observations?: string[];
 }
 
 export interface GroundingReport {
@@ -122,4 +136,105 @@ export interface JobHistoryItem {
   before_score: number | null;
   after_score: number | null;
   created_at: string;
+}
+
+export interface EvidenceItem {
+  evidence_id: string;
+  category: string;
+  claim_type: string;
+  claim_text: string;
+  source_type: string;
+  source_id: string;
+  confidence: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface EvidenceGraphResponse {
+  job_profile: unknown | null;
+  evidence: EvidenceItem[];
+}
+
+export interface ResumeVersionItem {
+  version_id: string;
+  name: string;
+  kind: string;
+  ats_score: number | null;
+  created_at: string;
+}
+
+export interface SkillGap {
+  skill: string;
+  status: string;
+  evidence_sources: string[];
+  recommendation: string;
+}
+
+export interface CareerGapResponse {
+  strong_evidence: SkillGap[];
+  partial_evidence: SkillGap[];
+  missing_evidence: SkillGap[];
+  experience_gaps: string[];
+  project_gaps: string[];
+  technology_gaps: string[];
+  documentation_gaps: string[];
+}
+
+export interface ProjectRecommendation {
+  title: string;
+  problem_statement: string;
+  technologies: string[];
+  concepts: string[];
+  architecture: string[];
+  milestones: string[];
+  learning_outcomes: string[];
+  github_deliverables: string[];
+}
+
+export interface LearningRecommendation {
+  topic: string;
+  objectives: string[];
+  documentation: string[];
+  open_source_resources: string[];
+  practical_exercises: string[];
+  project_milestones: string[];
+}
+
+export interface CareerRecommendationsResponse {
+  gaps: CareerGapResponse;
+  projects: ProjectRecommendation[];
+  learning: LearningRecommendation[];
+}
+
+export interface InterviewQuestion {
+  category: "technical" | "conceptual" | "project" | "behavioral" | "scenario";
+  question: string;
+  ground_truth_sources: string[];
+}
+
+export interface InterviewEvaluationResult {
+  answer: string;
+  technical_correctness: number;
+  relevance: number;
+  clarity: number;
+  completeness: number;
+  evidence: number;
+  feedback: string;
+  explanation: string;
+  suggested_answer: string;
+  missing_details: string[];
+}
+
+export interface CareerChatResponse {
+  reply: string;
+  sections: Array<{ title: string; content: string }>;
+  action_steps: string[];
+  roadmap: Array<{
+    phase: string;
+    goal: string;
+    tasks: string[];
+    deliverable: string;
+  }>;
+  suggestions: string[];
+  grounded_sources: string[];
+  caveat: string;
 }

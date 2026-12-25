@@ -65,6 +65,11 @@ async def generate_structured(
         except GeminiConfigurationError:
             raise
         except Exception as exc:
+            error_text = str(exc)
+            if "401" in error_text or "403" in error_text or "UNAUTHENTICATED" in error_text or "PERMISSION_DENIED" in error_text:
+                raise GeminiConfigurationError(
+                    "Gemini rejected the configured credentials. Check GEMINI_API_KEY."
+                ) from exc
             last_error = exc
             wait_s = 1.5 * (2**attempt)
             logger.warning(
@@ -122,6 +127,11 @@ async def generate_structured_from_image(
         except GeminiConfigurationError:
             raise
         except Exception as exc:
+            error_text = str(exc)
+            if "401" in error_text or "403" in error_text or "UNAUTHENTICATED" in error_text or "PERMISSION_DENIED" in error_text:
+                raise GeminiConfigurationError(
+                    "Gemini rejected the configured credentials. Check GEMINI_API_KEY."
+                ) from exc
             last_error = exc
             wait_s = 1.5 * (2**attempt)
             logger.warning(

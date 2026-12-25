@@ -114,9 +114,17 @@ def _term_in_text(term: str, haystack_lower: str) -> bool:
 def _fallback_extract_jd_keywords(job_description: str) -> ExtractedJDKeywords:
     jd_lower = job_description.lower()
     found_tech = [term for term in COMMON_TECH_TERMS if _term_in_text(term, jd_lower)]
+    preferred_markers = ("preferred", "nice to have", "bonus", "optional", "desirable")
+    preferred_window = " ".join(
+        line.lower()
+        for line in job_description.splitlines()
+        if any(marker in line.lower() for marker in preferred_markers)
+    )
+    preferred = [term for term in found_tech if _term_in_text(term, preferred_window)]
+    required = [term for term in found_tech if term not in preferred]
     return ExtractedJDKeywords(
-        required_skills=found_tech[:12],
-        preferred_skills=found_tech[12:18],
+        required_skills=required[:16],
+        preferred_skills=preferred[:8],
         tools_and_frameworks=[],
         domain_terms=[],
     )
@@ -340,8 +348,21 @@ async def score_resume_against_jd(
                 )
 
     keyword_score = int(round((matched_weight / total_weight) * 100)) if weighted_terms else 75
+    required_terms = list(extracted.required_skills)
+    preferred_terms = list(extracted.preferred_skills)
+
+    def _match_percent(terms: list[str]) -> int:
+        if not terms:
+            return 100
+        matched = sum(1 for term in terms if _term_in_text(term, resume_text_lower))
+        return int(round((matched / len(terms)) * 100))
+
+    required_match_percent = _match_percent(required_terms)
+    preferred_match_percent = _match_percent(preferred_terms)
+    project_relevance_score = max((repo.relevance_score for repo in repos), default=0)
     section_score, section_recs = _score_sections(resume)
     impact_score, impact_recs = _score_impact(resume)
+    achievement_quality_score = impact_score
     formatting_score = _score_formatting(resume)
 
     overall = int(
@@ -374,9 +395,16 @@ async def score_resume_against_jd(
             section_completeness_score=section_score,
             impact_score=impact_score,
             formatting_score=formatting_score,
+            required_skill_match_score=required_match_percent,
+            preferred_skill_match_score=preferred_match_percent,
+            project_relevance_score=project_relevance_score,
+            achievement_quality_score=achievement_quality_score,
         ),
         matched_keywords=matched_keywords,
         missing_keywords=missing_keywords,
         recommendations=recommendations[:6],
         experience_match=exp_match,
+        required_skill_match_percent=required_match_percent,
+        preferred_skill_match_percent=preferred_match_percent,
+        project_relevance_score=project_relevance_score,
     )

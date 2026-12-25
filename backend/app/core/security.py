@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -40,6 +41,30 @@ def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> st
     if extra:
         payload.update(extra)
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def create_oauth_state() -> str:
+    now = datetime.now(timezone.utc)
+    nonce = secrets.token_urlsafe(32)
+    payload = {
+        "sub": f"oauth:{nonce}",
+        "purpose": "github_oauth",
+        "iat": now,
+        "exp": now + timedelta(minutes=10),
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_oauth_state(state: str) -> bool:
+    try:
+        payload = jwt.decode(
+            state,
+            settings.JWT_SECRET,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        return payload.get("purpose") == "github_oauth"
+    except jwt.PyJWTError:
+        return False
 
 
 def decode_access_token(token: str) -> dict[str, Any] | None:

@@ -25,6 +25,15 @@ from app.services.gemini_client import (
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
+ALLOWED_UPLOAD_MIME_TYPES: dict[str, set[str]] = {
+    ".pdf": {"application/pdf"},
+    ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    ".txt": {"text/plain", "application/octet-stream"},
+    ".png": {"image/png"},
+    ".jpg": {"image/jpeg"},
+    ".jpeg": {"image/jpeg"},
+    ".webp": {"image/webp"},
+}
 IMAGE_MIME_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -53,6 +62,8 @@ def extract_text_from_bytes(filename: str, content: bytes) -> str:
         return text
 
     if ext == ".pdf":
+        if not content.startswith(b"%PDF-"):
+            raise ResumeParseError("Uploaded PDF has invalid file content.")
         try:
             doc = pymupdf.open(stream=content, filetype="pdf")
             if doc.is_encrypted:
@@ -70,6 +81,8 @@ def extract_text_from_bytes(filename: str, content: bytes) -> str:
         return text
 
     # .docx
+    if not content.startswith(b"PK"):
+        raise ResumeParseError("Uploaded DOCX has invalid file content.")
     try:
         doc = Document(io.BytesIO(content))
         parts: list[str] = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
@@ -99,6 +112,14 @@ def assign_stable_source_ids(parsed: ResumeSchema) -> ResumeSchema:
     for idx, edu in enumerate(parsed.education):
         if not edu.source_id:
             edu.source_id = f"resume_edu_{idx + 1}"
+    confidence = dict(parsed.field_confidence)
+    confidence.setdefault("contact.full_name", 0.9 if parsed.contact.full_name else 0.0)
+    confidence.setdefault("contact.email", 0.95 if parsed.contact.email else 0.0)
+    confidence.setdefault("skills", 0.85 if parsed.skills else 0.0)
+    confidence.setdefault("experience", 0.75 if parsed.experience else 0.0)
+    confidence.setdefault("projects", 0.75 if parsed.projects else 0.0)
+    confidence.setdefault("education", 0.75 if parsed.education else 0.0)
+    parsed.field_confidence = confidence
     return parsed
 
 

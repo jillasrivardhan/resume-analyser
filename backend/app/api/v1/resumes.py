@@ -11,6 +11,7 @@ from app.models.database import Resume, User
 from app.schemas.resume import ResumeSchema
 from app.services.exporter import export_resume_docx, export_resume_pdf
 from app.services.resume_parser import (
+    ALLOWED_UPLOAD_MIME_TYPES,
     IMAGE_MIME_TYPES,
     ResumeParseError,
     extract_text_from_bytes,
@@ -36,6 +37,13 @@ async def upload_resume(
     parsed = None
 
     if file is not None:
+        filename = file.filename or "resume.pdf"
+        ext = Path(filename).suffix.lower()
+        declared_mime = (file.content_type or "").lower()
+        if ext not in ALLOWED_UPLOAD_MIME_TYPES:
+            raise HTTPException(status_code=415, detail="Unsupported resume file format.")
+        if declared_mime and declared_mime not in ALLOWED_UPLOAD_MIME_TYPES[ext]:
+            raise HTTPException(status_code=415, detail="Uploaded file MIME type does not match its extension.")
         content = await file.read()
         if len(content) > settings.MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Resume file exceeds 10 MB limit.")
@@ -151,3 +159,23 @@ async def get_resume(
         "parsed": resume.parsed_json,
         "created_at": resume.created_at.isoformat(),
     }
+
+
+@router.put("/{resume_id}/parsed")
+async def update_parsed_resume(
+    resume_id: str,
+    parsed: ResumeSchema,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow the user to review and correct parser-extracted fields before analysis."""
+    resume = await db.get(Resume, resume_id)
+    if not resume or resume.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Resume not found.")
+    parsed.field_confidence = {
+        **parsed.field_confidence,
+        "human_reviewed": 1.0,
+    }
+    resume.parsed_json = parsed.model_dump()
+    await db.commit()
+    return {"resume_id": resume.id, "parsed": resume.parsed_json}

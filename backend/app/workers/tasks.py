@@ -2,16 +2,17 @@ import asyncio
 import logging
 
 from arq.connections import RedisSettings
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.core.config import get_settings
 from app.core.db import AsyncSessionLocal
 from app.core.security import decrypt_secret
-from app.models.database import GitHubRepoCache, Resume, TailorJob, User
+from app.models.database import EvidenceRecord, GitHubRepoCache, Resume, ResumeVersion, TailorJob, User
 from app.schemas.resume import GitHubRepoMatch, ResumeSchema
 from app.services.ats_scorer import extract_jd_keywords, score_resume_against_jd
 from app.services.github_service import fetch_github_repos, rank_repos_for_jd
 from app.services.tailor_engine import generate_tailored_resume
+from app.services.evidence_graph import build_github_evidence, build_resume_evidence
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -44,7 +45,11 @@ async def execute_analysis_job(ctx: dict, job_id: str, github_username: str = ""
                 job.progress_message = "Inspecting GitHub repositories and tech stacks..."
                 await db.commit()
                 try:
-                    raw_repos = await fetch_github_repos(username=gh_user, access_token=gh_token)
+                    raw_repos = await fetch_github_repos(
+                        username=gh_user,
+                        access_token=gh_token,
+                        cache_scope=user.id,
+                    )
                 except Exception as gh_exc:
                     logger.warning("GitHub fetch warning for job %s: %s", job_id, gh_exc)
                     # Fallback to cached repos in DB if available
@@ -80,6 +85,10 @@ async def execute_analysis_job(ctx: dict, job_id: str, github_username: str = ""
 
             job.ats_analysis_json = ats_analysis.model_dump()
             job.matched_projects_json = [r.model_dump() for r in ranked_repos[:8]]
+            await db.execute(delete(EvidenceRecord).where(EvidenceRecord.tailor_job_id == job.id))
+            evidence_payloads = build_resume_evidence(parsed_resume) + build_github_evidence(ranked_repos[:8])
+            for evidence in evidence_payloads:
+                db.add(EvidenceRecord(user_id=user.id, tailor_job_id=job.id, **evidence))
             job.status = "analyzed"
             job.progress_message = "Analysis complete."
             await db.commit()
@@ -141,6 +150,18 @@ async def execute_tailor_job(
             job.tailored_resume_json = tailored.model_dump()
             job.grounding_report_json = grounding_report.model_dump()
             job.after_ats_analysis_json = after_ats.model_dump()
+            db.add(
+                ResumeVersion(
+                    user_id=job.user_id,
+                    resume_id=job.resume_id,
+                    tailor_job_id=job.id,
+                    name="Tailored Resume",
+                    kind="tailored",
+                    resume_json=tailored.model_dump(),
+                    ats_score=after_ats.overall_score,
+                    grounding_json=grounding_report.model_dump(),
+                )
+            )
             job.status = "completed"
             job.progress_message = "Tailored resume ready!"
             await db.commit()
