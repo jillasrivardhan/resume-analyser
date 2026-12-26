@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from app.core.config import get_settings
 from app.core.db import AsyncSessionLocal
 from app.core.security import decrypt_secret
-from app.models.database import EvidenceRecord, GitHubRepoCache, Resume, ResumeVersion, TailorJob, User
+from app.models.database import EvidenceRecord, EvidenceRelationship, GitHubRepoCache, Resume, ResumeVersion, TailorJob, User
 from app.schemas.resume import GitHubRepoMatch, ResumeSchema
 from app.services.ats_scorer import extract_jd_keywords, score_resume_against_jd
 from app.services.github_service import fetch_github_repos, rank_repos_for_jd
@@ -87,8 +87,21 @@ async def execute_analysis_job(ctx: dict, job_id: str, github_username: str = ""
             job.matched_projects_json = [r.model_dump() for r in ranked_repos[:8]]
             await db.execute(delete(EvidenceRecord).where(EvidenceRecord.tailor_job_id == job.id))
             evidence_payloads = build_resume_evidence(parsed_resume) + build_github_evidence(ranked_repos[:8])
+            evidence_rows: list[EvidenceRecord] = []
             for evidence in evidence_payloads:
-                db.add(EvidenceRecord(user_id=user.id, tailor_job_id=job.id, **evidence))
+                row = EvidenceRecord(user_id=user.id, tailor_job_id=job.id, **evidence)
+                db.add(row)
+                evidence_rows.append(row)
+            await db.flush()
+            for evidence in evidence_rows:
+                requirement_id = evidence.claim_text.lower().strip()[:36]
+                db.add(EvidenceRelationship(
+                    user_id=user.id,
+                    requirement_id=requirement_id,
+                    evidence_id=evidence.id,
+                    match_status="matched" if evidence.category != "unverified" else "unsupported",
+                    match_basis=evidence.source_type,
+                ))
             job.status = "analyzed"
             job.progress_message = "Analysis complete."
             await db.commit()

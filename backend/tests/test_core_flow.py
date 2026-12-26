@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 import pytest
 from fastapi.testclient import TestClient
 
@@ -19,6 +20,32 @@ from app.services.gemini_client import GeminiGenerationError
 from app.services.resume_parser import ResumeParseError, extract_text_from_bytes
 from app.services import ats_scorer, resume_parser, tailor_engine
 from app.services.tailor_engine import verify_and_enforce_grounding
+from app.api.v1 import auth as auth_api
+
+
+async def _deliver_test_email(email: str, otp: str) -> None:
+    return None
+
+
+auth_api.secrets.randbelow = lambda _limit: 1234
+auth_api.send_email_otp = _deliver_test_email
+
+
+def _register_test_user(client: TestClient, suffix: str = "one") -> dict:
+    email = f"test-{suffix}-{uuid.uuid4().hex}@example.com"
+    response = client.post("/api/v1/auth/register", json={
+        "full_name": "Test Candidate",
+        "email": email,
+        "password": "SecurePassword123",
+    })
+    assert response.status_code == 201
+    verified = client.post("/api/v1/auth/verify-otp", json={
+        "identifier": email,
+        "otp": "1234",
+        "purpose": "signup",
+    })
+    assert verified.status_code == 200
+    return verified
 
 
 def _sample_resume() -> ResumeSchema:
@@ -55,6 +82,20 @@ def _sample_resume() -> ResumeSchema:
             )
         ],
     )
+
+
+def test_experience_overlap_is_not_double_counted():
+    resume = _sample_resume()
+    resume.experience = [
+        ExperienceItem(company="A", title="Engineer", start_date="Jan 2020", end_date="Dec 2022", bullets=[]),
+        ExperienceItem(company="B", title="Consultant", start_date="Jun 2021", end_date="Present", bullets=[]),
+    ]
+    analysis = asyncio.run(ats_scorer.score_resume_against_jd(
+        resume,
+        "Engineer role requiring 5 years of experience.",
+    ))
+    assert analysis.experience_match is not None
+    assert 5.5 <= analysis.experience_match.candidate_years <= 7.0
 
 
 def test_extract_text_validation():
@@ -274,7 +315,7 @@ def test_rank_repos_and_exports():
 def test_create_resume_with_sai_structure_and_export():
     asyncio.run(init_db())
     with TestClient(app) as client:
-        auth_resp = client.post("/api/v1/auth/guest")
+        auth_resp = _register_test_user(client, "sai")
         headers = {"Authorization": f"Bearer {auth_resp.json()['access_token']}"}
         sai_resume = ResumeSchema(
             contact=ContactInfo(
@@ -369,7 +410,7 @@ def test_create_resume_with_sai_structure_and_export():
 def test_analysis_requires_github_profile():
     asyncio.run(init_db())
     with TestClient(app) as client:
-        auth_resp = client.post("/api/v1/auth/guest")
+        auth_resp = _register_test_user(client, "github")
         headers = {"Authorization": f"Bearer {auth_resp.json()['access_token']}"}
         upload_resp = client.post(
             "/api/v1/resumes/upload",
@@ -394,8 +435,8 @@ def test_analysis_requires_github_profile():
 def test_resume_analysis_rejects_a_different_guest_session():
     asyncio.run(init_db())
     with TestClient(app) as client:
-        owner = client.post("/api/v1/auth/guest").json()
-        other_user = client.post("/api/v1/auth/guest").json()
+        owner = _register_test_user(client, "owner").json()
+        other_user = _register_test_user(client, "other").json()
         owner_headers = {"Authorization": f"Bearer {owner['access_token']}"}
         other_headers = {"Authorization": f"Bearer {other_user['access_token']}"}
 
@@ -448,7 +489,7 @@ def test_end_to_end_api_flow(monkeypatch):
         assert h.status_code == 200
         assert h.json()["status"] == "ok"
 
-        auth_resp = client.post("/api/v1/auth/guest")
+        auth_resp = _register_test_user(client, "e2e")
         assert auth_resp.status_code == 200
         token = auth_resp.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}

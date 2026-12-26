@@ -41,6 +41,12 @@ import {
   sendCareerChat,
   startAgentWorkflow,
   approveAgentWorkflow,
+  AuthUser,
+  getCurrentUser,
+  loginAccount,
+  logoutAccount,
+  registerAccount,
+  verifyAccountOtp,
   listJobs,
   listResumeVersions,
   restoreResumeVersion,
@@ -284,6 +290,23 @@ export default function HomePage() {
   const [workspaceQuery, setWorkspaceQuery] = useState("");
   const [targetRoleSuggestions, setTargetRoleSuggestions] = useState<string[]>([]);
   const [oauthUrl, setOauthUrl] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authFullName, setAuthFullName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPhone, setAuthPhone] = useState("");
+  const [authLocation, setAuthLocation] = useState("");
+  const [authAge, setAuthAge] = useState("");
+  const [authEducation, setAuthEducation] = useState("");
+  const [authOtp, setAuthOtp] = useState("");
+  const [authOtpPurpose, setAuthOtpPurpose] = useState<"signup" | "login" | null>(null);
+  const [authOtpIdentifier, setAuthOtpIdentifier] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authConfirmPassword, setAuthConfirmPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -350,9 +373,13 @@ export default function HomePage() {
       if (gh) setGithubUsername(gh);
       window.history.replaceState({}, "", "/");
     }
-    ensureSession()
-      .then(() => refreshHistory())
-      .catch(() => {});
+    getCurrentUser()
+      .then((user) => {
+        setAuthUser(user);
+        setAuthLoading(false);
+        if (user) refreshHistory();
+      })
+      .catch(() => setAuthLoading(false));
     getGitHubOAuthUrl().then(setOauthUrl).catch(() => {});
   }, [refreshHistory]);
 
@@ -385,6 +412,117 @@ export default function HomePage() {
         .catch(() => setInterviewQuestions([]));
     }
   }, [tab, jobData?.job_id]);
+
+  function requireAuthentication(): boolean {
+    if (authUser && !authUser.is_guest) return true;
+    setAuthMode("login");
+    setAuthError("");
+    setAuthModalOpen(true);
+    return false;
+  }
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError("");
+    if (authOtpPurpose) {
+      if (!/^\d{4}$/.test(authOtp)) {
+        setAuthError("Enter the 4-digit verification code.");
+        return;
+      }
+      setAuthSubmitting(true);
+      try {
+        const user = await verifyAccountOtp({
+          identifier: authOtpIdentifier,
+          otp: authOtp,
+          purpose: authOtpPurpose,
+        });
+        setAuthUser(user);
+        setAuthModalOpen(false);
+        setAuthOtpPurpose(null);
+        setAuthOtp("");
+        setAuthPassword("");
+        await refreshHistory();
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : "Verification failed.");
+      } finally {
+        setAuthSubmitting(false);
+      }
+      return;
+    }
+    if (authMode === "signup" && authPassword !== authConfirmPassword) {
+      setAuthError("Passwords do not match.");
+      return;
+    }
+    if (!authEmail.trim() && !authPhone.trim()) {
+      setAuthError("Enter an email address or phone number.");
+      return;
+    }
+    if (authEmail.trim()) {
+      const email = authEmail.trim().toLowerCase();
+      const validEmail = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email);
+      if (!validEmail) {
+        setAuthError("Enter a valid email address.");
+        return;
+      }
+      const domain = email.split("@")[1];
+      const typoDomains: Record<string, string> = {
+        "gmail.co": "gmail.com",
+        "gmail.con": "gmail.com",
+        "gmal.com": "gmail.com",
+        "gmial.com": "gmail.com",
+        "outlook.co": "outlook.com",
+        "yahoo.co": "yahoo.com",
+        "hotmail.co": "hotmail.com",
+      };
+      if (typoDomains[domain]) {
+        setAuthError(`Did you mean @${typoDomains[domain]}?`);
+        return;
+      }
+    }
+    if (authPhone.trim() && authPhone.replace(/\D/g, "").length < 8) {
+      setAuthError("Enter a valid phone number.");
+      return;
+    }
+    if (authMode === "signup" && authAge && (!/^\d+$/.test(authAge) || Number(authAge) < 13 || Number(authAge) > 120)) {
+      setAuthError("Enter a valid age.");
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const identifier = authEmail.trim() || authPhone.trim();
+      const challenge = authMode === "login"
+        ? await loginAccount({
+            email: authEmail.trim() || undefined,
+            phone: authPhone.trim() || undefined,
+            password: authPassword,
+          })
+        : await registerAccount({
+            full_name: authFullName,
+            email: authEmail.trim() || undefined,
+            phone: authPhone.trim() || undefined,
+            location: authLocation.trim() || undefined,
+            age: authAge ? Number(authAge) : undefined,
+            education_level: authEducation.trim() || undefined,
+            password: authPassword,
+          });
+      setAuthOtpPurpose(challenge.purpose as "signup" | "login");
+      setAuthOtpIdentifier(identifier);
+      setAuthOtp("");
+      setAuthPassword("");
+      setAuthConfirmPassword("");
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed.");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function handleLogout() {
+    await logoutAccount();
+    setAuthUser(null);
+    setJobData(null);
+    setHistory([]);
+  }
 
   async function loadHistoryJob(jobId: string) {
     setErrorMsg(null);
@@ -488,6 +626,7 @@ export default function HomePage() {
 
   async function handleAnalyze(e: React.FormEvent) {
     e.preventDefault();
+    if (!requireAuthentication()) return;
     setErrorMsg(null);
     setGithubError(null);
     if (!file && rawText.trim().length < 30) {
@@ -566,6 +705,7 @@ export default function HomePage() {
   }
 
   async function handleTailor() {
+    if (!requireAuthentication()) return;
     if (!jobData) return;
     setErrorMsg(null);
     try {
@@ -599,6 +739,7 @@ export default function HomePage() {
   }
 
   async function handleCreateResume() {
+    if (!requireAuthentication()) return;
     setErrorMsg(null);
     try {
       setLoadingMsg("Creating your resume...");
@@ -614,6 +755,7 @@ export default function HomePage() {
   }
 
   async function handleDownloadCreatedResume(format: "pdf" | "docx") {
+    if (!requireAuthentication()) return;
     if (!createdResume) return;
     setErrorMsg(null);
     try {
@@ -799,6 +941,7 @@ export default function HomePage() {
   }
 
   return (
+    <>
     <div className={`flex min-h-screen transition-colors duration-200 ${theme.pageBg}`}>
       {/* ChatGPT-Style History Sidebar with Delete */}
       {sidebarOpen && (
@@ -964,6 +1107,39 @@ export default function HomePage() {
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Zero Hallucination
               </span>
+
+              {!authLoading && authUser ? (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-bold ${theme.tabIdle}`}
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-violet-600 text-xs font-black text-white">
+                    {(authUser.full_name || authUser.email || "U").charAt(0).toUpperCase()}
+                  </span>
+                  <span className="text-left">
+                    <span className="block">{authUser.full_name || authUser.email || "Account"}</span>
+                    {(authUser.location || authUser.education_level) && (
+                      <span className={`block max-w-40 truncate text-[10px] font-normal ${theme.textMuted}`}>
+                        {[authUser.location, authUser.education_level].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
+                  </span>
+                  <span className="opacity-60">Logout</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("login");
+                    setAuthError("");
+                    setAuthModalOpen(true);
+                  }}
+                  className={theme.accentBtn + " rounded-xl px-3 py-1.5 text-xs"}
+                >
+                  Login
+                </button>
+              )}
 
               {oauthUrl && (
                 <a
@@ -2690,5 +2866,123 @@ export default function HomePage() {
         </main>
       </div>
     </div>
+    {authModalOpen && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 px-4 backdrop-blur-sm">
+        <div className={`w-full max-w-md p-6 ${theme.cardBg}`}>
+          <div className="mb-5 flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-extrabold">{authMode === "login" ? "Welcome back" : "Create your account"}</h2>
+              <p className={`mt-1 text-sm ${theme.textMuted}`}>Sign in to save resumes, run analysis, and protect your career data.</p>
+            </div>
+            <button type="button" onClick={() => setAuthModalOpen(false)} className="rounded-lg p-2 hover:bg-slate-500/15" aria-label="Close">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <form onSubmit={handleAuthSubmit} className="space-y-3">
+            {authOtpPurpose ? (
+              <>
+                <div className="rounded-xl border-2 border-violet-500/50 bg-violet-500/10 p-3 text-sm">
+                  Enter the 4-digit code sent to <strong>{authOtpIdentifier}</strong>.
+                </div>
+                <label className="block text-xs font-bold">
+                  4-digit verification code
+                  <input
+                    value={authOtp}
+                    onChange={(event) => setAuthOtp(event.target.value.replace(/\D/g, "").slice(0, 4))}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{4}"
+                    required
+                    className={`mt-1 w-full rounded-xl px-3 py-3 text-center text-xl tracking-[0.5em] ${theme.inputCls}`}
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                {authMode === "signup" && (
+                  <label className="block text-xs font-bold">
+                    Full name
+                    <input value={authFullName} onChange={(event) => setAuthFullName(event.target.value)} required minLength={2}
+                      className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                  </label>
+                )}
+                <label className="block text-xs font-bold">
+                  Email address
+                  <input type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)}
+                    placeholder="you@gmail.com"
+                    className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                </label>
+                {authMode === "signup" && (
+                  <label className="block text-xs font-bold">
+                    Phone number
+                    <input type="tel" value={authPhone} onChange={(event) => setAuthPhone(event.target.value)}
+                      placeholder="+91 98765 43210"
+                      className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                  </label>
+                )}
+                {authMode === "login" && (
+                  <label className="block text-xs font-bold">
+                    Phone number (alternative)
+                    <input type="tel" value={authPhone} onChange={(event) => setAuthPhone(event.target.value)}
+                      placeholder="+91 98765 43210"
+                      className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                  </label>
+                )}
+                {authMode === "signup" && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block text-xs font-bold">
+                      Location / place
+                      <input value={authLocation} onChange={(event) => setAuthLocation(event.target.value)} placeholder="City, Country"
+                        className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                    </label>
+                    <label className="block text-xs font-bold">
+                      Age
+                      <input type="number" min={13} max={120} value={authAge} onChange={(event) => setAuthAge(event.target.value)}
+                        className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                    </label>
+                  </div>
+                )}
+                {authMode === "signup" && (
+                  <label className="block text-xs font-bold">
+                    Current study / education
+                    <input value={authEducation} onChange={(event) => setAuthEducation(event.target.value)} placeholder="B.Tech CSE, 3rd year"
+                      className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                  </label>
+                )}
+                <label className="block text-xs font-bold">
+                  Password
+                  <input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required minLength={12}
+                    className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                </label>
+                {authMode === "signup" && (
+                  <label className="block text-xs font-bold">
+                    Confirm password
+                    <input type="password" value={authConfirmPassword} onChange={(event) => setAuthConfirmPassword(event.target.value)} required minLength={12}
+                      className={`mt-1 w-full rounded-xl px-3 py-2.5 text-sm ${theme.inputCls}`} />
+                  </label>
+                )}
+              </>
+            )}
+            {authError && <p className="rounded-xl border border-red-500 bg-red-500/10 px-3 py-2 text-sm font-bold text-red-500">{authError}</p>}
+            <button type="submit" disabled={authSubmitting} className={`w-full rounded-xl px-4 py-3 text-sm font-bold disabled:opacity-50 ${theme.accentBtn}`}>
+              {authSubmitting
+                ? "Please wait..."
+                : authOtpPurpose
+                  ? "Verify 4-digit code"
+                  : authMode === "login"
+                    ? "Login with OTP"
+                    : "Create account"}
+            </button>
+          </form>
+          {!authOtpPurpose && (
+            <button type="button" onClick={() => { setAuthMode(authMode === "login" ? "signup" : "login"); setAuthError(""); }}
+              className="mt-4 w-full text-center text-sm font-bold text-violet-600 hover:underline">
+              {authMode === "login" ? "New here? Create an account" : "Already have an account? Login"}
+            </button>
+          )}
+        </div>
+      </div>
+    )}
+    </>
   );
 }

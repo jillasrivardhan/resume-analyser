@@ -46,6 +46,27 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def csrf_origin_middleware(request: Request, call_next):
+    if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+        if request.cookies.get(settings.SESSION_COOKIE_NAME):
+            origin = request.headers.get("origin")
+            if origin:
+                allowed_origins = {settings.FRONTEND_URL.rstrip("/"), "http://localhost:3000", "http://127.0.0.1:3000"}
+                if origin.rstrip("/") not in allowed_origins:
+                    from fastapi.responses import JSONResponse
+                    return JSONResponse(status_code=403, content={"detail": "Invalid request origin."})
+            csrf_cookie = request.cookies.get("rf_csrf")
+            csrf_header = request.headers.get("x-csrf-token")
+            if origin and csrf_cookie and not csrf_header:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=403, content={"detail": "CSRF token required."})
+            if origin and csrf_cookie and csrf_header and csrf_cookie != csrf_header:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=403, content={"detail": "CSRF token is invalid."})
+    return await call_next(request)
+
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(resumes.router, prefix="/api/v1")
 app.include_router(github.router, prefix="/api/v1")

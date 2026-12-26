@@ -38,60 +38,42 @@ function jsonResponse(body, status = 200) {
   };
 }
 
-test("concurrent first requests share one guest session initialization", async () => {
+test("unauthenticated session initialization does not create a guest", async () => {
   let guestRequests = 0;
   const api = loadApi(async (url) => {
     if (url.endsWith("/auth/me")) {
       await new Promise((resolve) => setTimeout(resolve, 10));
       return jsonResponse({}, 401);
     }
-    if (url.endsWith("/auth/guest")) {
-      guestRequests += 1;
-      return jsonResponse({ access_token: "one-session-token" });
-    }
+    if (url.endsWith("/auth/guest")) guestRequests += 1;
     throw new Error(`Unexpected request: ${url}`);
   });
 
   const tokens = await Promise.all(Array.from({ length: 8 }, () => api.ensureSession()));
 
-  assert.equal(guestRequests, 1);
-  assert.deepEqual([...new Set(tokens)], ["one-session-token"]);
+  assert.equal(guestRequests, 0);
+  assert.deepEqual([...new Set(tokens)], [""]);
 });
 
-test("resume upload and analysis use the same guest identity", async () => {
+test("protected upload remains unauthenticated until login", async () => {
   let guestRequests = 0;
-  const authorizationHeaders = [];
+  let uploadRequests = 0;
   const api = loadApi(async (url, init = {}) => {
     if (url.endsWith("/auth/me")) return jsonResponse({}, 401);
-    if (url.endsWith("/auth/guest")) {
-      guestRequests += 1;
-      return jsonResponse({ access_token: "resume-owner-token" });
-    }
+    if (url.endsWith("/auth/guest")) guestRequests += 1;
     if (url.endsWith("/resumes/upload")) {
-      authorizationHeaders.push(init.headers.Authorization);
-      return jsonResponse({ resume_id: "resume-1", parsed: {} });
-    }
-    if (url.endsWith("/jobs/analyze")) {
-      authorizationHeaders.push(init.headers.Authorization);
-      return jsonResponse({ job_id: "job-1" });
+      uploadRequests += 1;
+      return jsonResponse({ detail: "Authentication required." }, 401);
     }
     throw new Error(`Unexpected request: ${url}`);
   });
 
-  const uploaded = await api.uploadResume(null, "A sufficiently detailed resume for session testing.");
-  const analysis = await api.startAnalysis({
-    resume_id: uploaded.resume_id,
-    job_description: "A sufficiently detailed target role for session testing.",
-    target_role: "Engineer",
-    github_username: "octocat",
-  });
-
-  assert.equal(analysis.job_id, "job-1");
-  assert.equal(guestRequests, 1);
-  assert.deepEqual(authorizationHeaders, [
-    "Bearer resume-owner-token",
-    "Bearer resume-owner-token",
-  ]);
+  await assert.rejects(
+    api.uploadResume(null, "A sufficiently detailed resume for session testing."),
+    /Authentication required/,
+  );
+  assert.equal(uploadRequests, 1);
+  assert.equal(guestRequests, 0);
 });
 
 test("an existing cookie session is reused without creating a guest", async () => {
@@ -123,5 +105,5 @@ test("an existing cookie session is reused without creating a guest", async () =
   assert.equal(guestRequests, 0);
   assert.equal(requests.length, 2);
   assert.ok(requests.every((request) => request.credentials === "include"));
-  assert.ok(requests.every((request) => !request.headers.Authorization));
+  assert.ok(requests.every((request) => !request.headers?.Authorization));
 });

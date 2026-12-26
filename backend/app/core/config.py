@@ -18,7 +18,10 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:3000"
     JWT_SECRET: str = "dev-secret-change-in-production-min-32-chars"
     JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
+    JWT_EXPIRE_MINUTES: int = 15
+    JWT_REFRESH_EXPIRE_DAYS: int = 30
+    JWT_ISSUER: str = "resumeforge"
+    JWT_AUDIENCE: str = "resumeforge-api"
     ENCRYPTION_KEY: str = ""
     SESSION_COOKIE_NAME: str = "rf_session"
     SESSION_COOKIE_SECURE: bool = False
@@ -34,6 +37,17 @@ class Settings(BaseSettings):
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     GITHUB_REDIRECT_URI: str = "http://localhost:8000/api/v1/auth/github/callback"
+
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_USE_TLS: bool = True
+
+    TWILIO_ACCOUNT_SID: str = ""
+    TWILIO_AUTH_TOKEN: str = ""
+    TWILIO_FROM_PHONE: str = ""
 
     MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB
 

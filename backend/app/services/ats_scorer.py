@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import re
+from datetime import date
 from typing import Iterable
 
 from pydantic import BaseModel, Field
@@ -241,6 +242,45 @@ def _score_formatting(resume: ResumeSchema) -> int:
     return min(score, 100)
 
 
+def _parse_resume_date(value: str, end: bool = False) -> date | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    if end and re.search(r"\b(present|current|now)\b", text, re.I):
+        today = date.today()
+        return date(today.year, today.month, 1)
+    match = re.search(r"\b(19|20)\d{2}\b", text)
+    if not match:
+        return None
+    year = int(match.group(0))
+    month_match = re.search(r"\b(1[0-2]|0?[1-9])\b", text)
+    month = int(month_match.group(1)) if month_match and len(text) > 4 else 1
+    return date(year, month, 1)
+
+
+def _calculate_experience_years(resume: ResumeSchema) -> float:
+    intervals: list[tuple[date, date]] = []
+    for exp in resume.experience:
+        start = _parse_resume_date(exp.start_date)
+        end = _parse_resume_date(exp.end_date, end=True)
+        if start and end and end >= start:
+            intervals.append((start, end))
+    if not intervals:
+        return 0.0
+    intervals.sort()
+    merged: list[list[date]] = []
+    for start, end in intervals:
+        if not merged or start > merged[-1][1]:
+            merged.append([start, end])
+        elif end > merged[-1][1]:
+            merged[-1][1] = end
+    months = sum(
+        (end.year - start.year) * 12 + (end.month - start.month)
+        for start, end in [(item[0], item[1]) for item in merged]
+    )
+    return round(months / 12.0, 1)
+
+
 def _extract_experience_match(resume: ResumeSchema, job_description: str) -> ExperienceMatchInfo:
     req_match = re.search(
         r"(?:minimum|min\.?|at\s+least)?\s*(\d+)\+?\s*(?:year|yr)s?(?:\(s\))?\s+(?:of\s+)?experience",
@@ -249,16 +289,7 @@ def _extract_experience_match(resume: ResumeSchema, job_description: str) -> Exp
     )
     required_years = int(req_match.group(1)) if req_match else None
 
-    # Estimate candidate work experience years from resume.experience
-    candidate_years = 0.0
-    for exp in resume.experience:
-        years_found = re.findall(r"\b(20\d{2}|19\d{2})\b", f"{exp.start_date} {exp.end_date}")
-        if len(years_found) >= 2:
-            candidate_years += max(0, int(years_found[-1]) - int(years_found[0]))
-        elif exp.start_date and ("present" in exp.end_date.lower() or "current" in exp.end_date.lower()):
-            candidate_years += 1.0
-        elif exp.company or exp.title:
-            candidate_years += 1.0
+    candidate_years = _calculate_experience_years(resume)
 
     if required_years is None:
         return ExperienceMatchInfo(

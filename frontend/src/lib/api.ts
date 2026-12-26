@@ -28,6 +28,117 @@ export function clearToken() {
   sessionToken = null;
 }
 
+export type AuthUser = {
+  id: string;
+  email: string | null;
+  full_name: string;
+  phone: string | null;
+  location: string;
+  age: number | null;
+  education_level: string;
+  is_verified: boolean;
+  is_guest: boolean;
+  github_connected: boolean;
+  github_username: string | null;
+};
+
+function getCsrfToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie.split("; ").find((cookie) => cookie.startsWith("rf_csrf="));
+  return match ? decodeURIComponent(match.split("=").slice(1).join("=")) : null;
+}
+
+function withCsrf(headers: HeadersInit = {}): HeadersInit {
+  const csrf = getCsrfToken();
+  return csrf ? { ...headers, "X-CSRF-Token": csrf } : headers;
+}
+
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  const res = await fetch(`${API_BASE}/api/v1/auth/me`, {
+    credentials: "include",
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export async function registerAccount(params: {
+  full_name: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  age?: number;
+  education_level?: string;
+  password: string;
+}): Promise<{ status: string; identifier_mask: string; purpose: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/auth/register`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({ detail: "Registration failed" }));
+  if (!res.ok) throw new Error(data.detail || "Registration failed");
+  return data;
+}
+
+export async function loginAccount(params: {
+  email?: string;
+  phone?: string;
+  password: string;
+  remember_device?: boolean;
+}): Promise<{ status: string; identifier_mask: string; purpose: string }> {
+  const res = await fetch(`${API_BASE}/api/v1/auth/login`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({ detail: "Invalid email or password" }));
+  if (!res.ok) throw new Error(data.detail || "Invalid email or password");
+  return data;
+}
+
+export async function verifyAccountOtp(params: {
+  identifier: string;
+  otp: string;
+  purpose: "signup" | "login";
+}): Promise<AuthUser> {
+  const res = await fetch(`${API_BASE}/api/v1/auth/verify-otp`, {
+    method: "POST",
+    credentials: "include",
+    headers: withCsrf({ "Content-Type": "application/json" }),
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({ detail: "Verification failed" }));
+  if (!res.ok) throw new Error(data.detail || "Verification failed");
+  setToken(data.access_token || "");
+  return data.user;
+}
+
+export async function logoutAccount(): Promise<void> {
+  await fetch(`${API_BASE}/api/v1/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+    headers: withCsrf(),
+  });
+  clearToken();
+}
+
+export async function refreshSession(): Promise<AuthUser | null> {
+  const res = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+    headers: withCsrf(),
+  });
+  if (!res.ok) {
+    clearToken();
+    return null;
+  }
+  const data = await res.json();
+  setToken(data.access_token || "");
+  return data.user || null;
+}
+
 export async function createGuestSession(): Promise<string> {
   if (guestSessionInitialization) return guestSessionInitialization;
 
@@ -58,20 +169,15 @@ export function ensureSession(): Promise<string> {
   if (sessionInitialization) return sessionInitialization;
 
   const initialization = (async () => {
-    if (typeof window !== "undefined") {
-      try {
-        const cookieProbe = await fetch(`${API_BASE}/api/v1/auth/me`, {
-          credentials: "include",
-        });
-        if (cookieProbe.ok) {
-          return getToken() || "";
-        }
-      } catch {
-        // Fall through to create a new guest session.
-      }
+    try {
+      const cookieProbe = await fetch(`${API_BASE}/api/v1/auth/me`, {
+        credentials: "include",
+      });
+      if (cookieProbe.ok) return getToken() || "";
+    } catch {
+      return "";
     }
-
-    return createGuestSession();
+    return "";
   })();
   sessionInitialization = initialization;
 
@@ -85,13 +191,20 @@ export function ensureSession(): Promise<string> {
 /** Authenticated fetch that automatically refreshes an expired/invalid JWT session token and retries once. */
 async function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
   let token = await ensureSession();
+  if (!token) {
+    return fetch(url, {
+      ...init,
+      credentials: "include",
+      headers: init.headers,
+    });
+  }
   const buildHeaders = (t: string): HeadersInit =>
     t
-      ? {
+      ? withCsrf({
           ...(init.headers || {}),
           Authorization: `Bearer ${t}`,
-        }
-      : (init.headers || {});
+        })
+      : withCsrf(init.headers || {});
 
   let res = await fetch(url, {
     ...init,
@@ -99,13 +212,15 @@ async function authFetch(url: string, init: RequestInit = {}): Promise<Response>
     headers: buildHeaders(token),
   });
   if (res.status === 401) {
-    clearToken();
-    token = await createGuestSession();
-    res = await fetch(url, {
-      ...init,
-      credentials: "include",
-      headers: buildHeaders(token),
-    });
+    const refreshedUser = await refreshSession();
+    if (refreshedUser) {
+      token = getToken() || "";
+      res = await fetch(url, {
+        ...init,
+        credentials: "include",
+        headers: buildHeaders(token),
+      });
+    }
   }
   return res;
 }

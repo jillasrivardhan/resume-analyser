@@ -5,11 +5,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
 from cryptography.fernet import Fernet
 
 from app.core.config import get_settings
 
 settings = get_settings()
+password_hasher = PasswordHasher()
 
 
 def _get_fernet() -> Fernet:
@@ -35,6 +38,10 @@ def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> st
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": subject,
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.JWT_AUDIENCE,
+        "type": "access",
+        "jti": secrets.token_urlsafe(24),
         "iat": now,
         "exp": now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES),
     }
@@ -69,10 +76,81 @@ def decode_oauth_state(state: str) -> bool:
 
 def decode_access_token(token: str) -> dict[str, Any] | None:
     try:
-        return jwt.decode(
+        payload = jwt.decode(
             token,
             settings.JWT_SECRET,
             algorithms=[settings.JWT_ALGORITHM],
+            issuer=settings.JWT_ISSUER,
+            audience=settings.JWT_AUDIENCE,
         )
+        if payload.get("type") != "access":
+            return None
+        return payload
+    except jwt.PyJWTError:
+        return None
+
+
+def hash_password(password: str) -> str:
+    return password_hasher.hash(password)
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    try:
+        return password_hasher.verify(password_hash, password)
+    except VerifyMismatchError:
+        return False
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    return password_hasher.check_needs_rehash(password_hash)
+
+
+def validate_password(password: str) -> str | None:
+    if len(password) < 12:
+        return "Password must be at least 12 characters."
+    if password.lower() in {"password1234", "qwerty123456", "letmein12345", "changeme1234"}:
+        return "Please choose a less commonly used password."
+    if not any(char.isupper() for char in password) or not any(char.islower() for char in password):
+        return "Password must include uppercase and lowercase letters."
+    if not any(char.isdigit() for char in password):
+        return "Password must include at least one number."
+    return None
+
+
+def create_refresh_token() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_refresh_jwt(subject: str, family_id: str) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": subject,
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.JWT_AUDIENCE,
+        "type": "refresh",
+        "jti": secrets.token_urlsafe(24),
+        "family": family_id,
+        "iat": now,
+        "exp": now + timedelta(days=settings.JWT_REFRESH_EXPIRE_DAYS),
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_refresh_token(token: str) -> dict[str, Any] | None:
+    try:
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET,
+            algorithms=[settings.JWT_ALGORITHM],
+            issuer=settings.JWT_ISSUER,
+            audience=settings.JWT_AUDIENCE,
+        )
+        if payload.get("type") != "refresh":
+            return None
+        return payload
     except jwt.PyJWTError:
         return None
