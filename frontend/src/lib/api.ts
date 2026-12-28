@@ -61,6 +61,10 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
   return res.json();
 }
 
+export type AuthChallengeOrSession =
+  | { status: "otp_required"; identifier_mask: string; purpose: "signup" | "login" }
+  | { user: AuthUser; access_token: string };
+
 export async function registerAccount(params: {
   full_name: string;
   email?: string;
@@ -69,7 +73,7 @@ export async function registerAccount(params: {
   age?: number;
   education_level?: string;
   password: string;
-}): Promise<{ status: string; identifier_mask: string; purpose: string }> {
+}): Promise<AuthChallengeOrSession> {
   const res = await fetch(`${API_BASE}/api/v1/auth/register`, {
     method: "POST",
     credentials: "include",
@@ -78,6 +82,7 @@ export async function registerAccount(params: {
   });
   const data = await res.json().catch(() => ({ detail: "Registration failed" }));
   if (!res.ok) throw new Error(data.detail || "Registration failed");
+  if (data.access_token) setToken(data.access_token);
   return data;
 }
 
@@ -86,7 +91,7 @@ export async function loginAccount(params: {
   phone?: string;
   password: string;
   remember_device?: boolean;
-}): Promise<{ status: string; identifier_mask: string; purpose: string }> {
+}): Promise<AuthChallengeOrSession> {
   const res = await fetch(`${API_BASE}/api/v1/auth/login`, {
     method: "POST",
     credentials: "include",
@@ -95,6 +100,7 @@ export async function loginAccount(params: {
   });
   const data = await res.json().catch(() => ({ detail: "Invalid email or password" }));
   if (!res.ok) throw new Error(data.detail || "Invalid email or password");
+  if (data.access_token) setToken(data.access_token);
   return data;
 }
 

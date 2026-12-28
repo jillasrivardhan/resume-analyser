@@ -1,20 +1,179 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+  --font-inter: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-manrope: "Manrope", "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --brand: #7c3aed;
+  --brand-hover: #6d28d9;
+  --brand-deep: #5b21b6;
+  --brand-soft: #f3e8ff;
+  --brand-soft-text: #6d28d9;
+  --ring: rgba(124, 58, 237, 0.35);
 }
 
-html {
-  font-size: 17px;
+.dark {
+  --bg: #0b0f1a;
+  --surface: #111827;
+  --surface-subtle: #1e293b;
+  --border: #243046;
+  --border-strong: #334155;
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --brand: #8b5cf6;
+  --brand-hover: #7c3aed;
+  --brand-deep: #6d28d9;
+  --brand-soft: rgba(139, 92, 246, 0.16);
+  --brand-soft-text: #c4b5fd;
+  --ring: rgba(139, 92, 246, 0.4);
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: "Comic Sans MS", "Comic Sans", cursive, sans-serif;
+@layer base {
+  html {
+    font-size: 16px;
+    font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background-color: var(--bg);
+    color: var(--text-primary);
+  }
+
+  body {
+    font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background-color: var(--bg);
+    color: var(--text-primary);
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-manrope), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  button, a, input, textarea, select {
+    outline-color: var(--brand);
+  }
 }
 
-* {
-  font-family: "Comic Sans MS", "Comic Sans", cursive, sans-serif;
+/* Subtle SaaS surface utilities */
+.rf-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.rf-card-hover:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.08);
+}
+
+.dark .rf-card {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.25);
+}
+
+.dark .rf-card-hover:hover {
+  box-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.4);
+}
+
+.rf-input {
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  border-radius: 0.75rem;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.rf-input::placeholder {
+  color: var(--text-muted);
+}
+
+.rf-input:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.rf-btn-primary {
+  background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+  color: #ffffff;
+  border: 1px solid rgba(109, 40, 217, 0.2);
+  border-radius: 0.75rem;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(109, 40, 217, 0.25);
+  transition: transform 120ms ease, box-shadow 150ms ease, filter 150ms ease;
+}
+
+.rf-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 4px 12px -2px rgba(124, 58, 237, 0.35);
+}
+
+.rf-btn-primary:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.rf-btn-secondary {
+  background-color: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.rf-btn-secondary:hover:not(:disabled) {
+  background-color: var(--surface-subtle);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@keyframes rf-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rf-fade-in {
+  animation: rf-fade-in 180ms ease-out;
 }

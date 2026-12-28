@@ -244,6 +244,20 @@ async def create_guest_session(db: AsyncSession = Depends(get_db)):
     return response
 
 
+def _otp_delivery_configured(email: str | None, phone: str | None) -> bool:
+    if phone and not email:
+        return all([settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN, settings.TWILIO_FROM_PHONE])
+    return all([settings.SMTP_HOST, settings.SMTP_USERNAME, settings.SMTP_PASSWORD, settings.SMTP_FROM_EMAIL])
+
+
+def _allow_local_password_only(email: str | None, phone: str | None) -> bool:
+    return (
+        settings.LOCAL_DEV_MODE
+        and settings.APP_ENV.lower() != "production"
+        and not _otp_delivery_configured(email, phone)
+    )
+
+
 @router.post("/register")
 async def register(body: RegisterRequest, request: Request, db: AsyncSession = Depends(get_db)):
     password_error = validate_password(body.password)
@@ -278,14 +292,20 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
     await db.flush()
     identifier = normalized_email or normalized_phone
     challenge = await issue_otp(db, user, identifier, "signup")
-    await db.commit()
     try:
         if normalized_phone and not normalized_email:
             await send_sms_otp(normalized_phone, challenge)
         else:
             await send_email_otp(normalized_email, challenge)
     except OtpDeliveryError as exc:
+        if _allow_local_password_only(normalized_email, normalized_phone):
+            user.is_verified = True
+            response, _, _ = await create_authenticated_session(db, user, request)
+            response.status_code = 201
+            return response
+        await db.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    await db.commit()
     return JSONResponse(
         status_code=201,
         content={
@@ -314,14 +334,18 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
         user.password_hash = hash_password(body.password)
     identifier = normalized_email or normalized_phone
     challenge = await issue_otp(db, user, identifier, "login")
-    await db.commit()
     try:
         if normalized_phone and not normalized_email:
             await send_sms_otp(normalized_phone, challenge)
         else:
             await send_email_otp(normalized_email, challenge)
     except OtpDeliveryError as exc:
+        if _allow_local_password_only(normalized_email, normalized_phone):
+            response, _, _ = await create_authenticated_session(db, user, request, remember_device=body.remember_device)
+            return response
+        await db.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    await db.commit()
     return {
         "status": "otp_required",
         "identifier_mask": mask_identifier(identifier),
