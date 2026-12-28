@@ -5,7 +5,7 @@
 - `APP_ENV=production`
 - `LOCAL_DEV_MODE=false`
 - `JWT_SECRET`: at least 32 cryptographically random characters
-- `ENCRYPTION_KEY`: at least 32 cryptographically random characters
+- `ENCRYPTION_KEY` or `CREDENTIAL_ENCRYPTION_KEY`: at least 32 cryptographically random characters
 - `POSTGRES_USER`
 - `POSTGRES_PASSWORD`
 - `POSTGRES_DB`
@@ -13,7 +13,8 @@
 - `REDIS_URL`
 - `FRONTEND_URL`
 - `SESSION_COOKIE_SECURE=true`
-- `GEMINI_API_KEY` only if Gemini features are enabled
+- Gemini credentials are configured by each authenticated user through AI Settings; no developer key is required
+- Optional local OCR requires the Tesseract executable plus the Python `pytesseract`/Pillow dependencies
 - GitHub OAuth credentials only if OAuth is enabled
 
 The backend refuses to start if production JWT or encryption secrets use known development values or are too short.

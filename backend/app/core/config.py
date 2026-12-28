@@ -26,12 +26,12 @@ class Settings(BaseSettings):
     SESSION_COOKIE_NAME: str = "rf_session"
     SESSION_COOKIE_SECURE: bool = False
     SESSION_COOKIE_SAMESITE: str = "lax"
+    CREDENTIAL_ENCRYPTION_KEY: str = ""
 
     DATABASE_URL: str = "postgresql+asyncpg://resumeforge:resumeforge_dev@localhost:5432/resumeforge"
     LOCAL_DATABASE_URL: str = "sqlite+aiosqlite:///./resumeforge_local.db"
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     GITHUB_CLIENT_ID: str = ""

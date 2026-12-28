@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -8,6 +9,9 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.core.config import get_settings
 
@@ -32,6 +36,53 @@ def decrypt_secret(token: str) -> str:
     if not token:
         return ""
     return _get_fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+
+
+def _credential_master_key() -> bytes:
+    configured = settings.CREDENTIAL_ENCRYPTION_KEY or settings.ENCRYPTION_KEY
+    if not configured and settings.LOCAL_DEV_MODE:
+        configured = settings.JWT_SECRET
+    if not configured:
+        raise RuntimeError(
+            "CREDENTIAL_ENCRYPTION_KEY must be configured before storing provider credentials."
+        )
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"resumeforge:credential-encryption:v1",
+        info=b"provider-api-key",
+    ).derive(configured.encode("utf-8"))
+
+
+def encrypt_provider_key(value: str) -> str:
+    if not value:
+        raise ValueError("Provider API key cannot be empty.")
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(_credential_master_key()).encrypt(
+        nonce,
+        value.encode("utf-8"),
+        b"resumeforge-provider-credential",
+    )
+    payload = nonce + ciphertext
+    return "gcm:v1:" + base64.urlsafe_b64encode(payload).decode("ascii")
+
+
+def decrypt_provider_key(token: str) -> str:
+    if not token:
+        return ""
+    prefix = "gcm:v1:"
+    if not token.startswith(prefix):
+        raise RuntimeError("Unsupported provider credential encryption format.")
+    payload = base64.urlsafe_b64decode(token[len(prefix):].encode("ascii"))
+    if len(payload) < 28:
+        raise RuntimeError("Provider credential payload is invalid.")
+    nonce, ciphertext = payload[:12], payload[12:]
+    plaintext = AESGCM(_credential_master_key()).decrypt(
+        nonce,
+        ciphertext,
+        b"resumeforge-provider-credential",
+    )
+    return plaintext.decode("utf-8")
 
 
 def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> str:

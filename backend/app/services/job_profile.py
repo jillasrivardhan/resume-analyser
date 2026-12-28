@@ -4,8 +4,12 @@ from app.schemas.resume import JobProfileSchema, JobRequirement
 from app.services.ats_scorer import ExtractedJDKeywords, extract_jd_keywords
 
 
-async def extract_job_profile(job_description: str, target_role: str = "") -> JobProfileSchema:
-    extracted: ExtractedJDKeywords = await extract_jd_keywords(job_description)
+async def extract_job_profile(
+    job_description: str,
+    target_role: str = "",
+    api_key: str | None = None,
+) -> JobProfileSchema:
+    extracted: ExtractedJDKeywords = await extract_jd_keywords(job_description, api_key=api_key)
     lower = job_description.lower()
     lines = [line.strip() for line in job_description.splitlines() if line.strip()]
 

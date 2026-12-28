@@ -314,6 +314,7 @@ async def generate_tailored_resume(
     confirmed_skills: Sequence[str],
     preserve_existing_projects: bool = False,
     jd_keywords: Sequence[str] | None = None,
+    api_key: str | None = None,
 ) -> tuple[ResumeSchema, GroundingReportSchema]:
     """Generate a tailored ATS-friendly resume and enforce strict zero-hallucination grounding."""
     repos_payload = [
@@ -361,6 +362,7 @@ TARGET JOB DESCRIPTION:
                 "Never fabricate experience, metrics, or unverified skills."
             ),
             temperature=0.2,
+            api_key=api_key,
         )
         candidate = candidate_gemini.to_resume_schema()
     except (GeminiConfigurationError, GeminiGenerationError) as exc:

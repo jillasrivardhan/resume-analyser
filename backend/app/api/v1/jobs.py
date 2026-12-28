@@ -14,6 +14,7 @@ from app.services.job_profile import extract_job_profile
 from app.services.ats_scorer import score_resume_against_jd
 from app.services.exporter import export_resume_docx, export_resume_pdf
 from app.services.github_service import GitHubServiceError, validate_github_user
+from app.ai_engine.provider_credentials import get_active_provider_key
 from app.workers.tasks import enqueue_job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -25,7 +26,8 @@ async def analyze_job_profile(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    profile = await extract_job_profile(body.job_description, body.target_role)
+    api_key = await get_active_provider_key(db, user.id, "gemini")
+    profile = await extract_job_profile(body.job_description, body.target_role, api_key=api_key)
     job_profile = StructuredJobProfile(
         user_id=user.id,
         job_title=profile.job_title,
@@ -105,7 +107,8 @@ async def start_analysis_job(
     db.add(job)
     await db.commit()
     await db.refresh(job)
-    profile = await extract_job_profile(body.job_description, body.target_role)
+    api_key = await get_active_provider_key(db, user.id, "gemini")
+    profile = await extract_job_profile(body.job_description, body.target_role, api_key=api_key)
     db.add(
         StructuredJobProfile(
             user_id=user.id,

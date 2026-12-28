@@ -12,7 +12,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
-from app.api.v1 import auth, agents, career, github, jobs, resumes
+from app.api.v1 import auth, agents, ai_providers, career, github, jobs, resumes
 from app.core.config import get_settings
 from app.core.db import AsyncSessionLocal, init_db
 
@@ -73,6 +73,7 @@ app.include_router(github.router, prefix="/api/v1")
 app.include_router(jobs.router, prefix="/api/v1")
 app.include_router(career.router, prefix="/api/v1")
 app.include_router(agents.router, prefix="/api/v1")
+app.include_router(ai_providers.router, prefix="/api/v1")
 
 
 @app.middleware("http")
@@ -100,7 +101,6 @@ async def health():
     return {
         "status": "ok",
         "local_dev_mode": settings.LOCAL_DEV_MODE,
-        "gemini_configured": bool(settings.GEMINI_API_KEY),
         "github_oauth_configured": bool(settings.GITHUB_CLIENT_ID and settings.GITHUB_CLIENT_SECRET),
     }
 

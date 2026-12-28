@@ -93,14 +93,16 @@ The backend reads environment variables and `.env` files. For local use, its def
 LOCAL_DEV_MODE=true
 FRONTEND_URL=http://localhost:3000
 JWT_SECRET=replace-with-a-long-random-secret
-GEMINI_API_KEY=
+CREDENTIAL_ENCRYPTION_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 GITHUB_REDIRECT_URI=http://localhost:8000/api/v1/auth/github/callback
 ```
 
-- Set `GEMINI_API_KEY` to enable Gemini-backed features, including image resume parsing.
+- Gemini features are optional. Users connect their own key in `AI Settings`; core resume, ATS, gap, interview-bank, export, and fallback workflows do not require it.
+- AI Settings displays request counts and feature success/failure totals; it does not infer provider billing or credits.
+- Scanned PDFs and images use local OCR when Tesseract is installed. Gemini Vision remains optional and can improve image extraction quality.
 - GitHub OAuth credentials are optional; public GitHub username lookup is available without OAuth.
 - When using Docker Compose, the backend switches to PostgreSQL and Redis. Configure `DATABASE_URL` and `REDIS_URL` for that deployment; the Compose file supplies container-specific values.
 - Do not commit `.env` or real credentials. Use strong, unique secrets outside local development.
@@ -115,6 +117,7 @@ All API routes are under `/api/v1`:
 | Resumes | `/resumes/upload`, `/resumes/create`, `/resumes/export`, `/resumes/{resume_id}` |
 | Jobs | `/jobs`, `/jobs/analyze`, `/jobs/tailor`, `/jobs/{job_id}`, `/jobs/{job_id}/tailored`, `/jobs/{job_id}/export` |
 | GitHub | `/github/validate`, `/github/sync`, `/github/repos` |
+| AI providers | `/ai-providers/status`, `/ai-providers/connect`, `/ai-providers/{provider}/test`, `/ai-providers/{provider}` |
 
 Interactive request and response schemas are available at `/docs` when the backend is running.
 
@@ -123,7 +126,6 @@ Interactive request and response schemas are available at `/docs` when the backe
 Run backend tests from the `backend` directory with the virtual environment activated:
 
 ```powershell
-$env:GEMINI_API_KEY = ""
 python -m pytest
 ```
 

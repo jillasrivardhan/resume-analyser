@@ -68,6 +68,7 @@ import {
   ResumeVersionItem,
 } from "@/lib/types";
 import { ATSScorePanel } from "@/components/ATSScorePanel";
+import { AISettingsView } from "@/components/AISettingsView";
 import { AuthModal } from "@/components/AuthModal";
 import { CreateResumeView } from "@/components/CreateResumeView";
 import { DashboardView } from "@/components/DashboardView";
@@ -173,6 +174,7 @@ export default function HomePage() {
   const [careerRecommendations, setCareerRecommendations] =
     useState<CareerRecommendationsResponse | null>(null);
   const [interviewQuestions, setInterviewQuestions] = useState<InterviewQuestion[]>([]);
+  const [personalizedInterview, setPersonalizedInterview] = useState(false);
   const [selectedInterviewQuestion, setSelectedInterviewQuestion] = useState("");
   const [interviewAnswer, setInterviewAnswer] = useState("");
   const [interviewEvaluation, setInterviewEvaluation] =
@@ -257,14 +259,14 @@ export default function HomePage() {
         .then(setCareerRecommendations)
         .catch(() => setCareerRecommendations(null));
     } else if (tab === 10) {
-      getInterview(jobData.job_id)
+      getInterview(jobData.job_id, personalizedInterview)
         .then((session) => {
           setInterviewQuestions(session.questions);
           setSelectedInterviewQuestion(session.questions[0]?.question || "");
         })
         .catch(() => setInterviewQuestions([]));
     }
-  }, [tab, jobData?.job_id]);
+  }, [tab, jobData?.job_id, personalizedInterview]);
 
   function showToast(msg: string) {
     setSaveToast(msg);
@@ -2223,6 +2225,15 @@ export default function HomePage() {
                 <SectionHeading
                   title="Interview Preparation"
                   description="Practice grounded technical, behavioral, and project questions with structured answer feedback."
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => setPersonalizedInterview((current) => !current)}
+                      className={`rf-btn-secondary px-3 py-2 text-xs ${personalizedInterview ? "border-violet-300 text-violet-700" : ""}`}
+                    >
+                      {personalizedInterview ? "Using Gemini questions" : "Enable Gemini questions"}
+                    </button>
+                  }
                 />
                 {!jobData ? (
                   <EmptyState
@@ -2548,6 +2559,9 @@ export default function HomePage() {
                 )}
               </div>
             )}
+
+            {/* TAB 12: AI SETTINGS */}
+            {tab === 12 && <AISettingsView />}
           </main>
         </div>
       </div>

@@ -131,7 +131,10 @@ def _fallback_extract_jd_keywords(job_description: str) -> ExtractedJDKeywords:
     )
 
 
-async def extract_jd_keywords(job_description: str) -> ExtractedJDKeywords:
+async def extract_jd_keywords(
+    job_description: str,
+    api_key: str | None = None,
+) -> ExtractedJDKeywords:
     jd_hash = hashlib.sha256(job_description.strip().lower().encode("utf-8")).hexdigest()[:16]
     cache_key = f"jd_kw_v2:{jd_hash}"
     cached = await cache_get_json(cache_key)
@@ -153,6 +156,7 @@ JOB DESCRIPTION:
             response_model=ExtractedJDKeywords,
             system_instruction="You are a deterministic ATS keyword extraction engine.",
             temperature=0.0,
+            api_key=api_key,
         )
     except (GeminiConfigurationError, GeminiGenerationError) as exc:
         logger.warning("Gemini keyword extraction unavailable; using local extraction: %s", exc)

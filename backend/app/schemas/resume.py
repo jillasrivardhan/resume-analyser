@@ -254,6 +254,10 @@ class InterviewQuestion(BaseModel):
     ground_truth_sources: list[str] = Field(default_factory=list)
 
 
+class InterviewQuestionSet(BaseModel):
+    questions: list[InterviewQuestion] = Field(default_factory=list)
+
+
 class InterviewEvaluation(BaseModel):
     answer: str
     technical_correctness: int = Field(ge=0, le=100, default=0)

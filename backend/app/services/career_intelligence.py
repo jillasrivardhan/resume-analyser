@@ -14,6 +14,7 @@ from app.schemas.resume import (
     GitHubRepoMatch,
     InterviewEvaluation,
     InterviewQuestion,
+    InterviewQuestionSet,
     JobProfileSchema,
     LearningRecommendationSchema,
     ProjectRecommendationSchema,
@@ -173,6 +174,45 @@ def generate_interview_questions(
     return questions
 
 
+async def generate_personalized_interview_questions(
+    resume: ResumeSchema,
+    profile: JobProfileSchema,
+    job_description: str,
+    api_key: str,
+) -> list[InterviewQuestion]:
+    """Generate optional resume-specific questions, falling back to the core question bank."""
+    prompt = f"""Generate 8-12 interview questions grounded in the supplied resume and job profile.
+
+Rules:
+- Do not invent experience or claims.
+- Use project names and skills only if they exist in the supplied resume.
+- Include technical, conceptual, project, behavioral, and scenario categories.
+- Ground every project question in a source ID or project name.
+- Keep questions concise and useful.
+
+RESUME:
+{json.dumps(resume.model_dump(), indent=2)[:18000]}
+
+JOB PROFILE:
+{json.dumps(profile.model_dump(), indent=2)[:8000]}
+
+JOB DESCRIPTION:
+{job_description[:12000]}
+"""
+    try:
+        response = await generate_structured(
+            prompt=prompt,
+            response_model=InterviewQuestionSet,
+            system_instruction="Generate evidence-grounded interview questions. Never invent candidate experience.",
+            temperature=0.3,
+            api_key=api_key,
+        )
+        questions = response.questions[:12]
+        return questions or generate_interview_questions(resume, profile)
+    except (GeminiConfigurationError, GeminiGenerationError):
+        return generate_interview_questions(resume, profile)
+
+
 def evaluate_answer(answer: str, evidence_sources: list[str]) -> InterviewEvaluation:
     words = [word.lower() for word in re.findall(r"[a-z0-9+#.-]+", answer)]
     length_score = min(100, (len(words) / 120) * 100)
@@ -219,6 +259,7 @@ async def evaluate_answer_with_ai(
     resume: ResumeSchema,
     profile: JobProfileSchema,
     job_description: str,
+    api_key: str | None = None,
 ) -> InterviewEvaluation:
     fallback_sources = [
         *[exp.source_id or f"{exp.title} at {exp.company}" for exp in resume.experience],
@@ -261,6 +302,7 @@ STRUCTURED JOB REQUIREMENTS:
                 "and clearly separate candidate evidence from general interview guidance."
             ),
             temperature=0.1,
+            api_key=api_key,
         )
         result.answer = answer
         return result
@@ -274,6 +316,7 @@ async def answer_career_chat(
     profile: JobProfileSchema,
     job_description: str,
     gaps: CareerGapSchema,
+    api_key: str | None = None,
 ) -> CareerChatResponse:
     prompt = f"""Answer the user's career question about this resume and target job.
 
@@ -318,6 +361,7 @@ VERIFIED RESUME:
                 "Use the supplied resume and job description as the only candidate evidence."
             ),
             temperature=0.2,
+            api_key=api_key,
         )
         return _ensure_chat_structure(response, message, gaps)
     except (GeminiConfigurationError, GeminiGenerationError):

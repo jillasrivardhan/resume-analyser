@@ -390,8 +390,8 @@ export async function getCareerRecommendations(jobId: string): Promise<CareerRec
   return res.json();
 }
 
-export async function getInterview(jobId: string): Promise<{ questions: InterviewQuestion[] }> {
-  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/interview`);
+export async function getInterview(jobId: string, personalized = false): Promise<{ questions: InterviewQuestion[] }> {
+  const res = await authFetch(`${API_BASE}/api/v1/career/${jobId}/interview?personalized=${personalized}`);
   if (!res.ok) throw new Error("Failed to prepare interview questions");
   return res.json();
 }
@@ -465,6 +465,64 @@ export async function deleteJob(jobId: string): Promise<void> {
     method: "DELETE",
   });
   if (!res.ok) throw new Error("Failed to delete session");
+}
+
+export type AIProviderStatus = {
+  provider: string;
+  connected: boolean;
+  active: boolean;
+  last_validation_at: string | null;
+  key_hint: string | null;
+};
+
+export type AIUsageSummary = {
+  total_requests: number;
+  successful_requests: number;
+  failed_requests: number;
+  by_feature: Record<string, { success: number; failure: number }>;
+};
+
+export async function getAIUsage(): Promise<AIUsageSummary> {
+  const res = await authFetch(`${API_BASE}/api/v1/ai-providers/usage`);
+  if (!res.ok) throw new Error("Failed to load AI usage");
+  return res.json();
+}
+
+export async function getAIProviderStatus(provider = "gemini"): Promise<AIProviderStatus> {
+  const res = await authFetch(`${API_BASE}/api/v1/ai-providers/status?provider=${encodeURIComponent(provider)}`);
+  if (!res.ok) throw new Error("Failed to load AI provider status");
+  return res.json();
+}
+
+export async function connectAIProvider(provider: string, apiKey: string): Promise<AIProviderStatus> {
+  const res = await authFetch(`${API_BASE}/api/v1/ai-providers/connect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, api_key: apiKey }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to connect provider" }));
+    throw new Error(err.detail || "Failed to connect provider");
+  }
+  return res.json();
+}
+
+export async function testAIProvider(provider = "gemini"): Promise<{ connected: boolean; active: boolean }> {
+  const res = await authFetch(`${API_BASE}/api/v1/ai-providers/${encodeURIComponent(provider)}/test`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Provider validation failed" }));
+    throw new Error(err.detail || "Provider validation failed");
+  }
+  return res.json();
+}
+
+export async function disconnectAIProvider(provider = "gemini"): Promise<void> {
+  const res = await authFetch(`${API_BASE}/api/v1/ai-providers/${encodeURIComponent(provider)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error("Failed to disconnect provider");
 }
 
 export async function downloadExport(jobId: string, format: "pdf" | "docx") {

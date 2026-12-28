@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 from app.core.db import init_db
 from app.main import app
 from app.api.v1 import auth as auth_api
+from app.core.security import decrypt_provider_key, encrypt_provider_key
+from app.core.db import AsyncSessionLocal
+from app.models.database import ProviderCredential
 
 
 auth_api.secrets.randbelow = lambda _limit: 1234
@@ -115,3 +118,67 @@ def test_guest_session_cannot_access_protected_resource():
             data={"raw_text": "Backend engineer with Python and FastAPI"},
         )
         assert response.status_code == 401
+
+
+def test_provider_credential_encryption_round_trip():
+    ciphertext = encrypt_provider_key("AIza-test-user-owned-key")
+    assert ciphertext.startswith("gcm:v1:")
+    assert "AIza-test-user-owned-key" not in ciphertext
+    assert decrypt_provider_key(ciphertext) == "AIza-test-user-owned-key"
+
+
+def test_ai_provider_status_is_user_scoped_and_core_safe():
+    asyncio.run(init_db())
+    with TestClient(app) as client:
+        registered = _register(client, f"provider-{uuid.uuid4().hex}")
+        assert registered.status_code == 200
+        status = client.get("/api/v1/ai-providers/status?provider=gemini")
+        assert status.status_code == 200
+        assert status.json()["connected"] is False
+        assert status.json()["active"] is False
+        assert status.json()["provider"] == "gemini"
+
+
+def test_ai_usage_endpoint_is_user_scoped():
+    asyncio.run(init_db())
+    with TestClient(app) as client:
+        registered = _register(client, f"usage-{uuid.uuid4().hex}")
+        assert registered.status_code == 200
+        response = client.get("/api/v1/ai-providers/usage")
+        assert response.status_code == 200
+        assert response.json()["total_requests"] == 0
+        assert response.json()["successful_requests"] == 0
+        assert response.json()["failed_requests"] == 0
+
+
+def test_two_users_cannot_receive_each_others_provider_status():
+    asyncio.run(init_db())
+    with TestClient(app) as client_a:
+        user_a = _register(client_a, f"isolation-a-{uuid.uuid4().hex}")
+        assert user_a.status_code == 200
+        user_a_id = user_a.json()["user"]["id"]
+
+        async def add_a_credential() -> None:
+            async with AsyncSessionLocal() as db:
+                db.add(ProviderCredential(
+                    user_id=user_a_id,
+                    provider="gemini",
+                    encrypted_api_key=encrypt_provider_key("AIza-user-a-key"),
+                    encryption_key_version="gcm:v1",
+                    is_active=True,
+                ))
+                await db.commit()
+
+        asyncio.run(add_a_credential())
+        status_a = client_a.get("/api/v1/ai-providers/status?provider=gemini")
+        assert status_a.status_code == 200
+        assert status_a.json()["connected"] is True
+        assert status_a.json()["key_hint"] == "...-key"
+
+    with TestClient(app) as client_b:
+        user_b = _register(client_b, f"isolation-b-{uuid.uuid4().hex}")
+        assert user_b.status_code == 200
+        status_b = client_b.get("/api/v1/ai-providers/status?provider=gemini")
+        assert status_b.status_code == 200
+        assert status_b.json()["connected"] is False
+        assert status_b.json()["key_hint"] is None

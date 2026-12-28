@@ -46,6 +46,20 @@ class ResumeParseError(ValueError):
     """Raised when an uploaded resume file cannot be parsed."""
 
 
+def _ocr_image_bytes(image_bytes: bytes) -> str:
+    """Optional local OCR fallback using Tesseract when available."""
+    try:
+        import pytesseract
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            text = pytesseract.image_to_string(image)
+        return text.strip()
+    except Exception as exc:
+        logger.warning("Local OCR unavailable: %s", exc)
+        return ""
+
+
 def extract_text_from_bytes(filename: str, content: bytes) -> str:
     """Extract plain text from PDF, DOCX, or TXT bytes with strict validation."""
     if not content:
@@ -69,7 +83,6 @@ def extract_text_from_bytes(filename: str, content: bytes) -> str:
             if doc.is_encrypted:
                 raise ResumeParseError("Encrypted/password-protected PDFs are not supported.")
             pages = [page.get_text("text") for page in doc]
-            doc.close()
         except ResumeParseError:
             raise
         except Exception as exc:
@@ -77,7 +90,22 @@ def extract_text_from_bytes(filename: str, content: bytes) -> str:
 
         text = "\n".join(pages).strip()
         if not text:
-            raise ResumeParseError("PDF contains no extractable text (scanned image PDFs are not supported).")
+            ocr_parts: list[str] = []
+            for page_number in range(doc.page_count):
+                try:
+                    page = doc.load_page(page_number)
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
+                    ocr_text = _ocr_image_bytes(pix.tobytes("png"))
+                    if ocr_text:
+                        ocr_parts.append(ocr_text)
+                except Exception as exc:
+                    logger.warning("OCR skipped for PDF page %s: %s", page_number + 1, exc)
+            doc.close()
+            text = "\n".join(ocr_parts).strip()
+        if not text:
+            raise ResumeParseError(
+                "No readable text was found. Add OCR support or upload a text-based PDF, DOCX, TXT, or text image."
+            )
         return text
 
     # .docx
@@ -364,7 +392,10 @@ def _heuristic_fallback_parse(raw_text: str) -> ResumeSchema:
     )
 
 
-async def parse_resume_text(raw_text: str) -> ResumeSchema:
+async def parse_resume_text(
+    raw_text: str,
+    api_key: str | None = None,
+) -> ResumeSchema:
     """Parse raw resume text into a structured ResumeSchema using Gemini with fallback."""
     prompt = f"""Extract the following resume into structured JSON.
 Rules:
@@ -382,6 +413,7 @@ RESUME TEXT:
             response_model=GeminiResumeSchema,
             system_instruction="You are a precise resume parser. Extract only facts explicitly stated in the resume.",
             temperature=0.0,
+            api_key=api_key,
         )
         return assign_stable_source_ids(parsed_gemini.to_resume_schema())
     except (GeminiConfigurationError, GeminiGenerationError) as exc:
@@ -426,14 +458,32 @@ def _resume_schema_to_plain_text(resume: ResumeSchema) -> str:
     return "\n".join(lines)
 
 
-async def parse_resume_image(filename: str, content: bytes) -> tuple[str, ResumeSchema]:
-    """Extract structured resume data directly from an image (PNG, JPG, JPEG, WEBP) using Gemini Vision."""
+async def parse_resume_image(
+    filename: str,
+    content: bytes,
+    api_key: str | None = None,
+) -> tuple[str, ResumeSchema]:
+    """Extract image resumes with Gemini Vision when available, otherwise use local OCR."""
     ext = Path(filename or "").suffix.lower()
     mime_type = IMAGE_MIME_TYPES.get(ext)
     if not mime_type:
         raise ResumeParseError(f"Unsupported image format '{ext}'. Allowed: PNG, JPG, JPEG, WEBP.")
     if not content:
         raise ResumeParseError("Uploaded image is empty.")
+
+    if not api_key:
+        ocr_text = _ocr_image_bytes(content)
+        if not ocr_text:
+            raise ResumeParseError(
+                "Image OCR is unavailable. Install Tesseract or connect your own Gemini key in AI Settings."
+            )
+        parsed = _heuristic_fallback_parse(ocr_text)
+        parsed.field_confidence = {
+            **parsed.field_confidence,
+            "ocr": 0.65,
+            "human_reviewed": 0.0,
+        }
+        return ocr_text, parsed
 
     prompt = """Read this resume image carefully and extract EVERY detail into structured JSON.
 Rules:
@@ -449,6 +499,7 @@ Rules:
         response_model=GeminiResumeSchema,
         system_instruction="You are a precise OCR and resume extraction engine. Extract only facts visible in the image.",
         temperature=0.0,
+        api_key=api_key,
     )
     parsed = assign_stable_source_ids(parsed_gemini.to_resume_schema())
     raw_text = _resume_schema_to_plain_text(parsed)

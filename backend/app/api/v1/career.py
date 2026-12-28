@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,15 +16,18 @@ from app.models.database import (
     User,
 )
 from app.schemas.resume import GitHubRepoMatch, JobProfileSchema, ResumeSchema
+from app.ai_engine.provider_credentials import get_active_provider_key
 from app.services.career_intelligence import (
     analyze_career_gaps,
     answer_career_chat,
     evaluate_answer,
     evaluate_answer_with_ai,
     generate_interview_questions,
+    generate_personalized_interview_questions,
     recommend_learning,
     recommend_projects,
 )
+from app.ai_engine.usage import record_usage
 
 router = APIRouter(prefix="/career", tags=["career"])
 
@@ -120,11 +123,24 @@ async def get_recommendations(
 @router.get("/{job_id}/interview")
 async def get_interview(
     job_id: str,
+    personalized: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     _, resume, profile, _ = await _load_context(job_id, user, db)
     questions = generate_interview_questions(resume, profile)
+    if personalized:
+        api_key = await get_active_provider_key(db, user.id, "gemini")
+        if api_key:
+            job = await db.get(TailorJob, job_id)
+            questions = await generate_personalized_interview_questions(
+                resume=resume,
+                profile=profile,
+                job_description=job.job_description if job else "",
+                api_key=api_key,
+            )
+            await record_usage(db, user.id, "interview_generation", True)
+            await db.commit()
     session_json = {
         "questions": [question.model_dump() for question in questions],
         "answers": [],
@@ -150,6 +166,7 @@ async def career_chat(
 ):
     job, resume, profile, repos = await _load_context(job_id, user, db)
     gaps = analyze_career_gaps(resume, profile, repos)
+    api_key = await get_active_provider_key(db, user.id, "gemini")
     return (
         await answer_career_chat(
             message=body.message,
@@ -157,6 +174,7 @@ async def career_chat(
             profile=profile,
             job_description=job.job_description,
             gaps=gaps,
+            api_key=api_key,
         )
     ).model_dump()
 
@@ -169,12 +187,14 @@ async def evaluate_interview_answer(
     db: AsyncSession = Depends(get_db),
 ):
     job, resume, profile, repos = await _load_context(job_id, user, db)
+    api_key = await get_active_provider_key(db, user.id, "gemini")
     evaluation = await evaluate_answer_with_ai(
         answer=body.answer,
         question=body.question or "Answer the interview question with a truthful, evidence-grounded response.",
         resume=resume,
         profile=profile,
         job_description=job.job_description,
+        api_key=api_key,
     )
     row = await db.scalar(
         select(InterviewSession)

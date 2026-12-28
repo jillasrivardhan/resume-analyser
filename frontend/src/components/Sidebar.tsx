@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Plus,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -22,7 +23,7 @@ import {
 import { AuthUser } from "@/lib/api";
 import { JobHistoryItem } from "@/lib/types";
 
-export type TabId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type TabId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 
 interface NavGroup {
   label: string;
@@ -55,6 +56,12 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 9, label: "Projects & Learning", icon: BookOpen },
       { id: 10, label: "Interview Prep", icon: Sparkles },
       { id: 11, label: "AI Career Assistant", icon: MessageSquare },
+    ],
+  },
+  {
+    label: "Account",
+    items: [
+      { id: 12, label: "AI Settings", icon: Settings },
     ],
   },
 ];

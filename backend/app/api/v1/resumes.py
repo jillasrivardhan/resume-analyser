@@ -8,6 +8,7 @@ from app.api.v1.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.database import Resume, User
+from app.ai_engine.provider_credentials import get_active_provider_key
 from app.schemas.resume import ResumeSchema
 from app.services.exporter import export_resume_docx, export_resume_pdf
 from app.services.resume_parser import (
@@ -35,6 +36,7 @@ async def upload_resume(
     extracted_text = ""
     filename = None
     parsed = None
+    api_key = await get_active_provider_key(db, user.id, "gemini")
 
     if file is not None:
         filename = file.filename or "resume.pdf"
@@ -51,7 +53,7 @@ async def upload_resume(
         ext = Path(filename).suffix.lower()
         try:
             if ext in IMAGE_MIME_TYPES:
-                extracted_text, parsed = await parse_resume_image(filename, content)
+                extracted_text, parsed = await parse_resume_image(filename, content, api_key=api_key)
             else:
                 extracted_text = extract_text_from_bytes(filename, content)
         except ResumeParseError as exc:
@@ -64,7 +66,7 @@ async def upload_resume(
         raise HTTPException(status_code=400, detail="Provide either a resume file/image or raw_text.")
 
     if parsed is None:
-        parsed = await parse_resume_text(extracted_text)
+        parsed = await parse_resume_text(extracted_text, api_key=api_key)
 
     if file is not None:
         # Follow the exact structure/section order of the uploaded resume file or image

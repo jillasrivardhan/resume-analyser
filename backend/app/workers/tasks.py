@@ -13,6 +13,7 @@ from app.services.ats_scorer import extract_jd_keywords, score_resume_against_jd
 from app.services.github_service import fetch_github_repos, rank_repos_for_jd
 from app.services.tailor_engine import generate_tailored_resume
 from app.services.evidence_graph import build_github_evidence, build_resume_evidence
+from app.ai_engine.provider_credentials import get_active_provider_key
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -35,6 +36,7 @@ async def execute_analysis_job(ctx: dict, job_id: str, github_username: str = ""
                 raise ValueError("Resume or user not found.")
 
             parsed_resume = ResumeSchema.model_validate(resume.parsed_json)
+            ai_api_key = await get_active_provider_key(db, user.id, "gemini")
 
             # Fetch / load GitHub repos if username or OAuth token is available
             gh_user = github_username or user.github_username or ""
@@ -70,7 +72,7 @@ async def execute_analysis_job(ctx: dict, job_id: str, github_username: str = ""
                         for r in cached_rows
                     ]
 
-            jd_kw = await extract_jd_keywords(job.job_description)
+            jd_kw = await extract_jd_keywords(job.job_description, api_key=ai_api_key)
             all_jd_terms = (
                 jd_kw.required_skills
                 + jd_kw.tools_and_frameworks
@@ -144,12 +146,16 @@ async def execute_tailor_job(
             if not resume:
                 raise ValueError("Resume not found.")
             old_resume = ResumeSchema.model_validate(resume.parsed_json)
+            user = await db.get(User, job.user_id)
+            if not user:
+                raise ValueError("User not found.")
+            ai_api_key = await get_active_provider_key(db, user.id, "gemini")
 
             matched_all = [GitHubRepoMatch.model_validate(r) for r in (job.matched_projects_json or [])]
             selected_set = set(selected_github_repos)
             selected_repos = [r for r in matched_all if r.repo_full_name in selected_set]
 
-            jd_kw = await extract_jd_keywords(job.job_description)
+            jd_kw = await extract_jd_keywords(job.job_description, api_key=ai_api_key)
             all_jd_terms = jd_kw.required_skills + jd_kw.tools_and_frameworks + jd_kw.preferred_skills + jd_kw.domain_terms
 
             tailored, grounding_report = await generate_tailored_resume(
@@ -159,6 +165,7 @@ async def execute_tailor_job(
                 confirmed_skills=confirmed_skills,
                 preserve_existing_projects=preserve_existing_projects,
                 jd_keywords=all_jd_terms,
+                api_key=ai_api_key,
             )
 
             job.progress_message = "Re-evaluating ATS score on tailored resume..."
