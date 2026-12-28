@@ -197,13 +197,6 @@ export function ensureSession(): Promise<string> {
 /** Authenticated fetch that automatically refreshes an expired/invalid JWT session token and retries once. */
 async function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
   let token = await ensureSession();
-  if (!token) {
-    return fetch(url, {
-      ...init,
-      credentials: "include",
-      headers: withCsrf(init.headers || {}),
-    });
-  }
   const buildHeaders = (t: string): HeadersInit =>
     t
       ? withCsrf({
@@ -217,7 +210,7 @@ async function authFetch(url: string, init: RequestInit = {}): Promise<Response>
     credentials: "include",
     headers: buildHeaders(token),
   });
-  if (res.status === 401) {
+  if (res.status === 401 && (token || getCsrfToken())) {
     const refreshedUser = await refreshSession();
     if (refreshedUser) {
       token = getToken() || "";
