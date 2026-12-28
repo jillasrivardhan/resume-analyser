@@ -71,8 +71,18 @@ async def execute_analysis_job(ctx: dict, job_id: str, github_username: str = ""
                     ]
 
             jd_kw = await extract_jd_keywords(job.job_description)
-            all_jd_terms = jd_kw.required_skills + jd_kw.tools_and_frameworks + jd_kw.preferred_skills
-            ranked_repos = rank_repos_for_jd(raw_repos, job.job_description, all_jd_terms)
+            all_jd_terms = (
+                jd_kw.required_skills
+                + jd_kw.tools_and_frameworks
+                + jd_kw.preferred_skills
+                + jd_kw.domain_terms
+            )
+            ranked_repos = rank_repos_for_jd(
+                raw_repos,
+                job.job_description,
+                all_jd_terms,
+                target_role=job.target_role or "",
+            )
 
             job.progress_message = "Scoring resume against job description..."
             await db.commit()
@@ -118,7 +128,7 @@ async def execute_tailor_job(
     job_id: str,
     selected_github_repos: list[str],
     confirmed_skills: list[str],
-    preserve_existing_projects: bool = True,
+    preserve_existing_projects: bool = False,
 ) -> None:
     """Background task: generate strictly grounded tailored resume and recompute ATS score."""
     async with AsyncSessionLocal() as db:

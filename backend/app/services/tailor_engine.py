@@ -31,6 +31,7 @@ def verify_and_enforce_grounding(
     selected_repos: Sequence[GitHubRepoMatch],
     confirmed_skills: Sequence[str],
     jd_keywords: Sequence[str] | None = None,
+    preserve_existing_projects: bool = False,
 ) -> tuple[ResumeSchema, GroundingReportSchema]:
     """
     Deterministic anti-hallucination verifier.
@@ -98,7 +99,7 @@ def verify_and_enforce_grounding(
             proj.url = repo.html_url
             verified_projects.append(proj)
             attributed_sources.add(f"github:{repo.repo_full_name}")
-        elif key_name in orig_proj_by_name:
+        elif preserve_existing_projects and key_name in orig_proj_by_name:
             orig_p = orig_proj_by_name[key_name]
             proj.source_type = "resume"
             proj.source_id = orig_p.source_id
@@ -111,10 +112,40 @@ def verify_and_enforce_grounding(
                 GroundingViolation(
                     section="projects",
                     field=proj.name,
-                    detail="Project not found in original resume or selected GitHub repositories.",
-                    action_taken="Removed ungrounded project.",
+                    detail=(
+                        "Original resume project excluded because user chose to include only selected GitHub projects."
+                        if not preserve_existing_projects and key_name in orig_proj_by_name
+                        else "Project not found in original resume or selected GitHub repositories."
+                    ),
+                    action_taken="Removed ungrounded or unselected project.",
                 )
             )
+
+    # Ensure every explicitly selected GitHub repository is present in the tailored resume
+    included_repo_ids = {_normalize(p.source_id) for p in verified_projects if p.source_type == "github"}
+    included_repo_names = {_normalize(p.name) for p in verified_projects if p.source_type == "github"}
+    for repo in selected_repos:
+        if _normalize(repo.repo_full_name) in included_repo_ids or _normalize(repo.name) in included_repo_names:
+            continue
+        bullets: list[str] = []
+        if repo.description:
+            desc = repo.description.strip().rstrip(".")
+            bullets.append(f"{desc}.")
+        if not bullets:
+            bullets.append(
+                f"Developed {repo.name} using {', '.join(repo.detected_stack[:4]) or repo.primary_language or 'Python'}."
+            )
+        verified_projects.append(
+            ProjectItem(
+                source_type="github",
+                source_id=repo.repo_full_name,
+                name=repo.name,
+                url=repo.html_url,
+                tech_stack=repo.detected_stack[:6],
+                bullets=bullets[:3],
+            )
+        )
+        attributed_sources.add(f"github:{repo.repo_full_name}")
 
     tailored.projects = verified_projects
 
@@ -281,7 +312,7 @@ async def generate_tailored_resume(
     job_description: str,
     selected_repos: Sequence[GitHubRepoMatch],
     confirmed_skills: Sequence[str],
-    preserve_existing_projects: bool = True,
+    preserve_existing_projects: bool = False,
     jd_keywords: Sequence[str] | None = None,
 ) -> tuple[ResumeSchema, GroundingReportSchema]:
     """Generate a tailored ATS-friendly resume and enforce strict zero-hallucination grounding."""
@@ -348,4 +379,5 @@ TARGET JOB DESCRIPTION:
         selected_repos=selected_repos,
         confirmed_skills=confirmed_skills,
         jd_keywords=jd_keywords,
+        preserve_existing_projects=preserve_existing_projects,
     )

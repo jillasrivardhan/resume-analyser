@@ -188,7 +188,7 @@ class TailorRequest(BaseModel):
     job_id: str
     selected_github_repos: list[str] = Field(default_factory=list)
     confirmed_skills: list[str] = Field(default_factory=list)
-    preserve_existing_projects: bool = True
+    preserve_existing_projects: bool = False
 
 
 class JobRequirement(BaseModel):

@@ -201,7 +201,9 @@ async def fetch_github_repos(
     cache_scope: str = "",
 ) -> list[dict[str, Any]]:
     """Fetch user's non-fork repositories using only 1 GitHub API call + raw file CDN."""
-    identity_scope = hashlib.sha256((cache_scope or f"public:{username.lower()}").encode("utf-8")).hexdigest()[:20]
+    identity_scope = hashlib.sha256(
+        (f"{cache_scope}:{username.lower()}" if cache_scope else f"public:{username.lower()}").encode("utf-8")
+    ).hexdigest()[:20]
     cache_key = f"gh_repos_v4:{identity_scope}:{'private' if access_token else 'public'}"
     cached = await cache_get_json(cache_key)
     if cached is not None:
@@ -252,10 +254,21 @@ def rank_repos_for_jd(
     repos: list[dict[str, Any]],
     job_description: str,
     jd_keywords: list[str] | None = None,
+    target_role: str = "",
 ) -> list[GitHubRepoMatch]:
-    """Deterministically rank GitHub repos by true relevance to the target Job Description."""
-    jd_lower = job_description.lower()
+    """Deterministically rank GitHub repos by true relevance to the target role and Job Description."""
+    role_lower = (target_role or "").strip().lower()
+    jd_lower = f"{role_lower} {job_description.lower()}".strip()
     keywords = jd_keywords or []
+
+    role_stop = {
+        "engineer", "developer", "intern", "internship", "senior", "junior",
+        "lead", "staff", "principal", "associate", "entry", "level", "role",
+        "specialist", "analyst", "software", "the", "and", "for", "with",
+    }
+    role_terms = [
+        t for t in re.findall(r"[a-z0-9.+#-]{2,}", role_lower) if t not in role_stop
+    ]
 
     # Exclude generic ubiquitous tools from dominating project relevance scores
     generic_kw = {"git", "github", "vs code", "linux", "html", "css", "oop"}
@@ -338,11 +351,15 @@ def rank_repos_for_jd(
             if s.lower() not in generic_kw and (_word_match(s, jd_lower) or s.lower() in jd_tokens)
         ]
 
-        # Weight heavily toward domain + name/description + specific stack hits (not just "uses Python"!)
+        # Role-title term hits (boost projects aligned with the target role name)
+        role_hits = [rt for rt in role_terms if _word_match(rt, name_and_desc) or _word_match(rt, repo_blob)]
+
+        # Weight heavily toward role + domain + name/description + specific stack hits (not just "uses Python"!)
         raw_score = (
             len(matched_kw) * 14
             + specific_kw_hits * 14
             + len(domain_hits) * 14
+            + len(role_hits) * 16
             + len(stack_hits) * 8
             + (6 if repo.get("readme_excerpt") else 0)
             + min(8, repo.get("stars", 0))
@@ -361,6 +378,8 @@ def rank_repos_for_jd(
         score = max(0, min(100, raw_score))
 
         reason_parts = []
+        if role_hits:
+            reason_parts.append(f"Role match: {', '.join(role_hits[:4])}")
         if matched_kw:
             reason_parts.append(f"Keywords: {', '.join(matched_kw[:5])}")
         if domain_hits:

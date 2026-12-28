@@ -201,7 +201,7 @@ async function authFetch(url: string, init: RequestInit = {}): Promise<Response>
     return fetch(url, {
       ...init,
       credentials: "include",
-      headers: init.headers,
+      headers: withCsrf(init.headers || {}),
     });
   }
   const buildHeaders = (t: string): HeadersInit =>
