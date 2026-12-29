@@ -1,0 +1,123 @@
+# ResumeForge AI — Render Blueprint
+# Save this file as render.yaml in the repository root.
+#
+# IMPORTANT:
+# - DATABASE_URL is intentionally requested as a secret during Blueprint setup.
+#   Paste the INTERNAL Render Postgres URL, changing its scheme from postgres://
+#   to postgresql+asyncpg:// (keep the rest of the URL unchanged).
+# - Configure SMTP values in Render after creating the Blueprint.
+# - Free Postgres expires after 30 days; free Key Value is not persistent.
+#   Upgrade both before storing real user data.
+# - The worker is paid because Render does not offer free background workers.
+
+services:
+  # FastAPI backend
+  - type: web
+    name: resumeforge-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: sh -c "python -m alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOCAL_DEV_MODE
+        value: "false"
+      - key: FRONTEND_URL
+        value: https://resumeforge-frontend.onrender.com
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: SESSION_COOKIE_SAMESITE
+        value: lax
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: CREDENTIAL_ENCRYPTION_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: resumeforge-redis
+          property: connectionString
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM_EMAIL
+        sync: false
+      - key: SMTP_USE_TLS
+        value: "true"
+
+  # ARQ background worker
+  - type: worker
+    name: resumeforge-worker
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: arq app.workers.tasks.WorkerSettings
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOCAL_DEV_MODE
+        value: "false"
+      - key: JWT_SECRET
+        fromService:
+          type: web
+          name: resumeforge-api
+          envVarKey: JWT_SECRET
+      - key: ENCRYPTION_KEY
+        fromService:
+          type: web
+          name: resumeforge-api
+          envVarKey: ENCRYPTION_KEY
+      - key: CREDENTIAL_ENCRYPTION_KEY
+        fromService:
+          type: web
+          name: resumeforge-api
+          envVarKey: CREDENTIAL_ENCRYPTION_KEY
+      - key: DATABASE_URL
+        fromService:
+          type: web
+          name: resumeforge-api
+          envVarKey: DATABASE_URL
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: resumeforge-redis
+          property: connectionString
+
+  # Next.js frontend
+  - type: web
+    name: resumeforge-frontend
+    runtime: node
+    rootDir: frontend
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 22.11.0
+      - key: NEXT_PUBLIC_API_URL
+        value: https://resumeforge-api.onrender.com
+
+  # Redis-compatible queue/cache
+  - type: keyvalue
+    name: resumeforge-redis
+    plan: free
+    maxmemoryPolicy: noeviction
+
+databases:
+  - name: resumeforge-db
+    plan: free
+    databaseName: resumeforge
+    user: resumeforge
