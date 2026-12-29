@@ -2,13 +2,12 @@
 # Save this file as render.yaml in the repository root.
 #
 # IMPORTANT:
-# - DATABASE_URL is intentionally requested as a secret during Blueprint setup.
-#   Paste the INTERNAL Render Postgres URL, changing its scheme from postgres://
-#   to postgresql+asyncpg:// (keep the rest of the URL unchanged).
-# - Configure SMTP values in Render after creating the Blueprint.
+# - DATABASE_URL is requested during Blueprint setup. Use the INTERNAL Render
+#   Postgres URL and change only its scheme to postgresql+asyncpg://.
+# - Enter your SMTP credentials in Render so production OTP emails can be sent.
 # - Free Postgres expires after 30 days; free Key Value is not persistent.
-#   Upgrade both before storing real user data.
-# - The worker is paid because Render does not offer free background workers.
+#   Upgrade these resources before storing real user data.
+# - The background worker uses a paid Starter plan.
 
 services:
   # FastAPI backend
@@ -111,7 +110,7 @@ services:
         value: https://resumeforge-api.onrender.com
 
   # Redis-compatible queue/cache
-    -type: keyvalue
+  - type: keyvalue
     name: resumeforge-redis
     plan: free
     ipAllowList: []
