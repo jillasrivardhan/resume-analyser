@@ -111,9 +111,10 @@ services:
         value: https://resumeforge-api.onrender.com
 
   # Redis-compatible queue/cache
-  - type: keyvalue
+    -type: keyvalue
     name: resumeforge-redis
     plan: free
+    ipAllowList: []
     maxmemoryPolicy: noeviction
 
 databases:
